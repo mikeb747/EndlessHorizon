@@ -51,9 +51,37 @@ export function SynthwaveAudioBridge() {
     isTouchRef.current = getBrowserCompatibility().isTouchDevice;
   }, []);
 
+  // Immediately stop/suspend all audio when the game is minimized or the tab is hidden
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+
+    const applyHiddenState = (hidden: boolean) => {
+      synthwaveAudioPlayer.setBackgroundSuspended(hidden);
+      musicEngine.setBackgroundSuspended(hidden);
+    };
+
+    const handleVisibility = () => {
+      applyHiddenState(document.hidden || document.visibilityState === 'hidden');
+    };
+    const handlePageHide = () => applyHiddenState(true);
+    const handlePageShow = () => applyHiddenState(document.hidden);
+
+    applyHiddenState(document.hidden);
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('pageshow', handlePageShow);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, []);
+
   // Unlock Web Audio cleanly on first user click/tap/keypress (browser autoplay safe)
   useEffect(() => {
     const unlock = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       synthwaveAudioPlayer.unlockFromGesture();
       const s = useAppStore.getState();
       if (!s.audioEnabled) return;

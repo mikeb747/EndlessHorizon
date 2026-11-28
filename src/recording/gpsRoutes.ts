@@ -341,9 +341,88 @@ export function compileGpsRoute(
   };
 }
 
+export interface RouteTraversalState {
+  /** Distance along the route [0..totalLengthM] where the rider currently sits */
+  routeDistM: number;
+  /** +1 traveling start -> end, -1 reversing end -> start on a Line route */
+  direction: 1 | -1;
+  /** Live rider marker position along the route [0..1] */
+  riderPos01: number;
+  /** Highlighted recorded coverage [0..1] — locks at 1.0 once completed so the track never clears */
+  traced01: number;
+  /** True for closed Loops/Circuits, false for out-and-back Lines */
+  isCircuit: boolean;
+  /** Number of full passes (Line) or laps (Circuit) completed */
+  completedPasses: number;
+}
+
+/**
+ * Map cumulative ridden distance onto a Line (ping-pong out-and-back) or Circuit (repeating loop).
+ * - Line (`closedLoop === false`): reaching the end reverses direction cleanly back over the
+ *   exact same route in reverse, then forward again. Once the first pass completes, `traced01`
+ *   stays 1.0 so the displayed recorded GPS track is NEVER cleared.
+ * - Circuit (`closedLoop === true`): wraps seamlessly lap-by-lap forward. Once lap 1 completes,
+ *   `traced01` stays 1.0 while the live rider dot continues looping.
+ */
+export function sampleRouteTraversal(
+  route: CompiledGpsRoute | null,
+  distanceM: number
+): RouteTraversalState {
+  if (!route || route.totalLengthM <= 0) {
+    return {
+      routeDistM: 0,
+      direction: 1,
+      riderPos01: 0,
+      traced01: 0,
+      isCircuit: false,
+      completedPasses: 0,
+    };
+  }
+
+  const L = route.totalLengthM;
+  const safeDist = Math.max(0, Number.isFinite(distanceM) ? distanceM : 0);
+  const completedPasses = Math.floor(safeDist / L);
+
+  if (route.closedLoop) {
+    const routeDistM = safeDist % L;
+    const riderPos01 = routeDistM / L;
+    return {
+      routeDistM,
+      direction: 1,
+      riderPos01,
+      traced01: completedPasses >= 1 ? 1 : riderPos01,
+      isCircuit: true,
+      completedPasses,
+    };
+  }
+
+  // Open Line route: ping-pong back and forth over the exact same route
+  const cycle = 2 * L;
+  const phase = safeDist % cycle;
+  let routeDistM: number;
+  let direction: 1 | -1;
+  if (phase <= L) {
+    routeDistM = phase;
+    direction = 1;
+  } else {
+    routeDistM = cycle - phase;
+    direction = -1;
+  }
+  const riderPos01 = Math.max(0, Math.min(1, routeDistM / L));
+  return {
+    routeDistM,
+    direction,
+    riderPos01,
+    traced01: completedPasses >= 1 ? 1 : riderPos01,
+    isCircuit: false,
+    completedPasses,
+  };
+}
+
 /**
  * Sample exact 1:1 conformal GPS coordinates (lat, lon) centered on Ura-shima
  * for a given cumulative ridden distance (meters).
+ * Closed Circuits loop continuously; open Line routes reverse smoothly back over the same path.
  */
 export function sampleCompiledRouteGps(
   route: CompiledGpsRoute | null,
@@ -353,42 +432,21 @@ export function sampleCompiledRouteGps(
     return sampleUrashimaGps(distanceM);
   }
 
-  const safeDist = Math.max(0, distanceM);
+  const traversal = sampleRouteTraversal(route, distanceM);
+  const d = traversal.routeDistM;
   const n = route.cumDistM.length;
-  let east = 0;
-  let north = 0;
 
-  if (route.closedLoop && route.totalLengthM > 0) {
-    const wrapped = safeDist % route.totalLengthM;
-    let lo = 0;
-    let hi = n - 1;
-    while (hi - lo > 1) {
-      const mid = (lo + hi) >> 1;
-      if (route.cumDistM[mid] <= wrapped) lo = mid;
-      else hi = mid;
-    }
-    const segLen = route.cumDistM[hi] - route.cumDistM[lo];
-    const t = segLen > 1e-9 ? (wrapped - route.cumDistM[lo]) / segLen : 0;
-    east = route.eastM[lo] + (route.eastM[hi] - route.eastM[lo]) * t;
-    north = route.northM[lo] + (route.northM[hi] - route.northM[lo]) * t;
-  } else if (safeDist <= route.totalLengthM) {
-    let lo = 0;
-    let hi = n - 1;
-    while (hi - lo > 1) {
-      const mid = (lo + hi) >> 1;
-      if (route.cumDistM[mid] <= safeDist) lo = mid;
-      else hi = mid;
-    }
-    const segLen = route.cumDistM[hi] - route.cumDistM[lo];
-    const t = segLen > 1e-9 ? (safeDist - route.cumDistM[lo]) / segLen : 0;
-    east = route.eastM[lo] + (route.eastM[hi] - route.eastM[lo]) * t;
-    north = route.northM[lo] + (route.northM[hi] - route.northM[lo]) * t;
-  } else {
-    // Past the end of an open GPS drawing: continue cleanly straight along the exit baseline
-    const extraM = safeDist - route.totalLengthM;
-    east = route.eastM[n - 1] + route.exitDirX * extraM;
-    north = route.northM[n - 1] + route.exitDirY * extraM;
+  let lo = 0;
+  let hi = n - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (route.cumDistM[mid] <= d) lo = mid;
+    else hi = mid;
   }
+  const segLen = route.cumDistM[hi] - route.cumDistM[lo];
+  const t = segLen > 1e-9 ? (d - route.cumDistM[lo]) / segLen : 0;
+  const east = route.eastM[lo] + (route.eastM[hi] - route.eastM[lo]) * t;
+  const north = route.northM[lo] + (route.northM[hi] - route.northM[lo]) * t;
 
   return {
     latDeg: URASHIMA_CENTER_LAT + north / METERS_PER_DEG_LAT,
@@ -399,6 +457,7 @@ export function sampleCompiledRouteGps(
 /**
  * Sample bounded signed in-game 3D corner curvature (rad/m) at cumulative distance (m).
  * Positive = Right bend (+X), Negative = Left bend (-X), 0 = Straight road.
+ * When reversing along an open Line route, curvature sign flips cleanly so left/right turns mirror.
  */
 export function sampleCompiledRouteCurvature(
   route: CompiledGpsRoute | null,
@@ -406,33 +465,35 @@ export function sampleCompiledRouteCurvature(
 ): number {
   if (!route || route.totalLengthM <= 0) return 0;
 
-  let d = distanceM;
-  if (d < 0) {
+  let d: number;
+  let dirSign: 1 | -1 = 1;
+
+  if (distanceM < 0) {
     if (!route.closedLoop) return 0;
-    d = ((d % route.totalLengthM) + route.totalLengthM) % route.totalLengthM;
-  } else if (route.closedLoop) {
-    d = d % route.totalLengthM;
-  } else if (d > route.totalLengthM) {
-    return 0;
+    d = ((distanceM % route.totalLengthM) + route.totalLengthM) % route.totalLengthM;
+  } else {
+    const traversal = sampleRouteTraversal(route, distanceM);
+    d = traversal.routeDistM;
+    dirSign = traversal.direction;
   }
 
   const u = (d / route.totalLengthM) * (route.curvatureLut.length - 1);
   const i0 = Math.floor(u);
   const i1 = Math.min(route.curvatureLut.length - 1, i0 + 1);
   const frac = u - i0;
-  return route.curvatureLut[i0] + (route.curvatureLut[i1] - route.curvatureLut[i0]) * frac;
+  const baseK = route.curvatureLut[i0] + (route.curvatureLut[i1] - route.curvatureLut[i0]) * frac;
+  return baseK * dirSign;
 }
 
 /**
  * Sample fractional completion progress [0..1] along the GPS Art drawing or F1 circuit lap.
+ * Never resets/clears to 0 once a Line pass or Circuit lap completes.
  */
 export function sampleCompiledRouteProgress(
   route: CompiledGpsRoute | null,
   distanceM: number
 ): number {
-  if (!route || route.totalLengthM <= 0) return 0;
-  if (route.closedLoop) return (Math.max(0, distanceM) % route.totalLengthM) / route.totalLengthM;
-  return Math.max(0, Math.min(1, distanceM / route.totalLengthM));
+  return sampleRouteTraversal(route, distanceM).traced01;
 }
 
 /**

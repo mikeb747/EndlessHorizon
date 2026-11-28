@@ -361,6 +361,27 @@ export function computeRoadBankAngle(curvature: number): number {
 }
 
 /**
+ * Vertical lift applied to a banked road centerline so the LOW inner edge stays cleanly
+ * at ground height (y = 0, never sinking below terrain) while the HIGH outer edge rises
+ * up by 2 * ROAD_HALF_WIDTH * |sin(bank)|.
+ */
+export function computeRoadBankLift(bankRad: number): number {
+  if (!Number.isFinite(bankRad)) return 0;
+  return ROAD_HALF_WIDTH * Math.abs(Math.sin(bankRad));
+}
+
+/**
+ * Exact vertical offset of the left (-1) or right (+1) road edge under banking:
+ * - Low side = 0 (flush at ground height)
+ * - High side = 2 * ROAD_HALF_WIDTH * |sin(bank)|
+ */
+export function computeBankedEdgeY(side: -1 | 1, bankRad: number): number {
+  if (!Number.isFinite(bankRad)) return 0;
+  const sb = Math.sin(bankRad);
+  return side * ROAD_HALF_WIDTH * sb + ROAD_HALF_WIDTH * Math.abs(sb);
+}
+
+/**
  * Integrate bounded GPS Art / F1 route curvature into the pre-allocated road curve & banking LUTs
  * from local Z = 0 forward to ROAD_Z_FAR and backward to ROAD_Z_NEAR.
  * Tight 180° Fairmont-style hairpins carve sharply with up to 30° banking while remaining non-folding.
@@ -601,6 +622,9 @@ export interface WorldRuntimeState {
   curveLutSlopeX: Float32Array;
   curveLutBank: Float32Array;
   currentCurvature: number;
+  // 360° world-anchored skybox yaw heading (radians) & minimum terrain horizon ray elevation
+  worldHeadingRad: number;
+  horizonElevRad: number;
   // Dynamic in-game weather cycle runtime state (zero per-frame allocations)
   weather: WeatherRuntimeState;
   // Shared per-frame camera frustum planes (6 planes * 4 floats) & live culling telemetry
@@ -654,6 +678,8 @@ export function createWorldRuntime(): WorldRuntimeState {
     curveLutSlopeX: new Float32Array(CURVE_LUT_SAMPLES),
     curveLutBank: new Float32Array(CURVE_LUT_SAMPLES),
     currentCurvature: 0,
+    worldHeadingRad: 0,
+    horizonElevRad: -0.012,
     weather: createWeatherRuntimeState(),
     frustumPlanes: new Float32Array(24),
     frustumReady: false,

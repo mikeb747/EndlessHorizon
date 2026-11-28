@@ -12,6 +12,7 @@ import {
   computeBuildingCenterOffset,
   computeForwardScrollOffset,
   computeLinearRoadT,
+  computeRoadBankLift,
   computeRoadSegmentZ,
   NEON_CITY_CURB_GAP,
   NEON_CITY_MIN_BUILDING_FRONT_X,
@@ -174,10 +175,12 @@ function UnifiedSynthwaveSky({
       uniforms: {
         uTheme: { value: initial.shaderIndex },
         uTime: { value: 0 },
-        uPitchOffset: { value: 0 },
+        uHorizonElev: { value: -0.01 },
+        uWorldYaw: { value: 0 },
         uSunElev: { value: initial.sunBaseElev },
         uSunRadius: { value: initial.sunAngularRadius },
         uHaloColor: { value: new THREE.Color(initial.haloColorHex) },
+        uFogColor: { value: new THREE.Color('#130728') },
         uCamRight: { value: new THREE.Vector3(1, 0, 0) },
         uCamUp: { value: new THREE.Vector3(0, 1, 0) },
         uCamForward: { value: new THREE.Vector3(0, 0, -1) },
@@ -200,10 +203,12 @@ function UnifiedSynthwaveSky({
 
         uniform float uTheme;
         uniform float uTime;
-        uniform float uPitchOffset;
+        uniform float uHorizonElev;
+        uniform float uWorldYaw;
         uniform float uSunElev;
         uniform float uSunRadius;
         uniform vec3 uHaloColor;
+        uniform vec3 uFogColor;
         uniform vec3 uCamRight;
         uniform vec3 uCamUp;
         uniform vec3 uCamForward;
@@ -239,6 +244,86 @@ function UnifiedSynthwaveSky({
           return v;
         }
 
+        // Procedural 360-degree Neon City skyline band anchored firmly at elev <= 0 (zero bottom gap)
+        void renderNeonCitySkyline(float worldAz, float elev, inout vec3 skyCol) {
+          float u = fract(worldAz / 6.2831853);
+
+          // Layer 1: Far mega-towers & spires (64 seamless slots around 360 deg)
+          float farSlots = 64.0;
+          float fSlot = floor(u * farSlots);
+          float fLocal = fract(u * farSlots);
+          float fRnd = hash21(vec2(fSlot, 13.7));
+          float fRnd2 = hash21(vec2(fSlot, 47.3));
+          float farBaseH = 0.048 + fRnd * 0.105;
+          // Stepped crown & spire variation
+          float farStep = (fLocal > 0.18 && fLocal < 0.82 && fRnd2 > 0.45) ? 0.022 * fRnd2 : 0.0;
+          float farSpire = (abs(fLocal - 0.5) < 0.045 && fRnd > 0.65) ? 0.042 : 0.0;
+          float farH = farBaseH + farStep + farSpire;
+          float farGap = step(0.05, fLocal) * step(fLocal, 0.95);
+          // Below elev=0.0 always solid so zero sky gap can ever peek between towers
+          float farSolid = elev <= 0.002 ? 1.0 : farGap * (1.0 - smoothstep(farH - 0.003, farH + 0.003, elev));
+
+          if (farSolid > 0.001) {
+            vec3 farBody = mix(vec3(0.055, 0.028, 0.15), vec3(0.11, 0.045, 0.25), clamp(elev / max(0.04, farH), 0.0, 1.0));
+            // Subtle distant lit window bands
+            float wx = floor(fLocal * 6.0);
+            float wy = floor(max(0.0, elev) * 185.0);
+            float wLit = step(0.68, hash21(vec2(fSlot * 7.0 + wx, wy)))
+              * step(0.008, elev)
+              * step(elev, farBaseH - 0.008)
+              * farGap;
+            vec3 farWinCol = mix(vec3(0.15, 0.82, 1.0), vec3(1.0, 0.28, 0.78), step(0.55, fRnd2));
+            farBody += farWinCol * wLit * 0.34;
+            skyCol = mix(skyCol, farBody, farSolid * 0.96);
+          }
+
+          // Layer 2: Closer hero skyline silhouette with crisp cyan/magenta neon windows & roof trim
+          float nearSlots = 44.0;
+          float nSlot = floor(u * nearSlots + 0.35);
+          float nLocal = fract(u * nearSlots + 0.35);
+          float nRnd = hash21(vec2(nSlot, 91.1));
+          float nRnd2 = hash21(vec2(nSlot, 29.4));
+          float nearBaseH = 0.032 + nRnd * 0.072;
+          float nearCrown = (nLocal > 0.22 && nLocal < 0.78 && nRnd2 > 0.5) ? 0.012 : 0.0;
+          float nearH = nearBaseH + nearCrown;
+          float nearGap = step(0.08, nLocal) * step(nLocal, 0.92);
+          float nearSolid = elev <= 0.001 ? 1.0 : nearGap * (1.0 - smoothstep(nearH - 0.0025, nearH + 0.0025, elev));
+
+          if (nearSolid > 0.001) {
+            vec3 nearBody = mix(vec3(0.032, 0.016, 0.095), vec3(0.075, 0.032, 0.185), clamp(elev / max(0.03, nearH), 0.0, 1.0));
+            // Crisp glowing skyscraper window grid
+            float wCol = floor(nLocal * 8.0);
+            float wRow = floor(max(0.0, elev) * 230.0);
+            float cellF = fract(nLocal * 8.0);
+            float rowF = fract(max(0.0, elev) * 230.0);
+            float winMask = step(0.22, cellF) * step(cellF, 0.78) * step(0.28, rowF) * step(rowF, 0.72);
+            float isLit = step(0.58, hash21(vec2(nSlot * 13.0 + wCol, wRow)))
+              * step(0.005, elev)
+              * step(elev, nearBaseH - 0.005)
+              * nearGap;
+            vec3 winCol = mix(
+              vec3(0.08, 0.92, 1.0),
+              mix(vec3(1.0, 0.24, 0.76), vec3(1.0, 0.80, 0.36), step(0.82, nRnd)),
+              step(0.48, hash21(vec2(nSlot, wRow * 3.1)))
+            );
+            nearBody += winCol * winMask * isLit * 0.62;
+
+            // Neon roofline trim & occasional blinking aviation beacon
+            float roofLine = (1.0 - smoothstep(0.0, 0.0032, abs(elev - nearBaseH))) * nearGap;
+            vec3 trimCol = nRnd2 > 0.5 ? vec3(0.10, 0.95, 1.0) : vec3(1.0, 0.25, 0.78);
+            nearBody += trimCol * roofLine * 0.68;
+
+            skyCol = mix(skyCol, nearBody, nearSolid);
+          }
+
+          // Subtle blinking red aircraft warning beacons on tall far spires
+          if (fRnd > 0.68 && abs(fLocal - 0.5) < 0.055) {
+            float blink = 0.35 + 0.65 * smoothstep(-0.2, 0.6, sin(uTime * 2.6 + fSlot * 1.9));
+            float beaconD = length(vec2((fLocal - 0.5) * 1.1, (elev - (farBaseH + farStep + 0.036)) * 28.0));
+            skyCol += vec3(1.0, 0.16, 0.32) * exp(-beaconD * beaconD * 32.0) * blink * 0.95;
+          }
+        }
+
         void main() {
           vec3 rayDir = normalize(
             uCamForward
@@ -246,19 +331,31 @@ function UnifiedSynthwaveSky({
             + uCamUp * (vNdc.y * uTanHalfFov)
           );
 
-          // 1) Theme-specific 360-degree synthwave sky gradient
-          float elev = rayDir.y - uPitchOffset;
+          // Rotate view ray by player's accumulated world heading so the 360° skybox stays anchored
+          // in world space rather than following the player turning through corners.
+          float cy = cos(uWorldYaw);
+          float sy = sin(uWorldYaw);
+          vec3 worldRay = vec3(
+            rayDir.x * cy - rayDir.z * sy,
+            rayDir.y,
+            rayDir.x * sy + rayDir.z * cy
+          );
+          float worldAz = atan(worldRay.x, -worldRay.z);
+
+          // Anchor elev == 0.0 to the exact minimum visible terrain edge (zero gap under skybox objects)
+          float elev = rayDir.y - uHorizonElev;
           vec3 skyCol;
 
           if (uTheme > 2.5) {
             // Island Causeway
-            vec3 nadirCol = vec3(0.03, 0.08, 0.16);
+            vec3 nadirCol = vec3(0.045, 0.095, 0.18);
             vec3 horCol   = vec3(0.76, 0.36, 0.48);
             vec3 midCol   = vec3(0.11, 0.24, 0.42);
             vec3 topCol   = vec3(0.03, 0.06, 0.16);
             vec3 upper = mix(horCol, midCol, smoothstep(0.0, 0.26, max(0.0, elev)));
             upper = mix(upper, topCol, smoothstep(0.22, 0.74, max(0.0, elev)));
-            skyCol = mix(nadirCol, upper, smoothstep(-0.12, 0.04, elev));
+            // Solid sea-toned lower hemisphere flush with water horizon (no sky gap under horizon)
+            skyCol = mix(nadirCol, upper, smoothstep(-0.015, 0.018, elev));
           } else if (uTheme > 1.5) {
             // Cloud Horizon
             vec3 nadirCol = vec3(0.08, 0.04, 0.22);
@@ -267,50 +364,47 @@ function UnifiedSynthwaveSky({
             vec3 topCol   = vec3(0.07, 0.035, 0.22);
             vec3 upper = mix(horCol, midCol, smoothstep(0.0, 0.28, max(0.0, elev)));
             upper = mix(upper, topCol, smoothstep(0.24, 0.78, max(0.0, elev)));
-            skyCol = mix(nadirCol, upper, smoothstep(-0.14, 0.04, elev));
+            skyCol = mix(nadirCol, upper, smoothstep(-0.02, 0.025, elev));
           } else if (uTheme > 0.5) {
             // Palm Grove: deep midnight cosmos + glowing electric cyan nebula -> magenta -> coral-gold sunset horizon
-            vec3 nadirCol = vec3(0.04, 0.015, 0.11);
+            vec3 nadirCol = vec3(0.06, 0.11, 0.24);
             vec3 goldHor  = vec3(1.0, 0.68, 0.28);
             vec3 coralHor = vec3(0.95, 0.26, 0.44);
             vec3 magMid   = vec3(0.36, 0.08, 0.42);
-            vec3 deepTop  = vec3(0.035, 0.035, 0.18);
+            vec3 deepTop  = vec3(0.035, 0.055, 0.22);
 
             float ePos = max(0.0, elev);
             vec3 upper = mix(goldHor, coralHor, smoothstep(0.0, 0.075, ePos));
             upper = mix(upper, magMid, smoothstep(0.065, 0.20, ePos));
             upper = mix(upper, deepTop, smoothstep(0.18, 0.40, ePos));
-            skyCol = mix(nadirCol, upper, smoothstep(-0.08, 0.025, elev));
+            skyCol = mix(nadirCol, upper, smoothstep(-0.015, 0.02, elev));
 
-            // Glowing electric cyan-teal cosmic nebula clouds visible high in the 16:9 sky above the double moon
+            // Glowing electric cyan-teal cosmic nebula clouds across the 360° upper sky
             if (elev > 0.14) {
-              float az = atan(rayDir.x, -rayDir.z);
-              vec2 nebUv = vec2(az * 2.6 + 0.4, elev * 4.8);
+              vec2 nebUv = vec2(worldAz * 2.6 + 0.4, elev * 4.8);
               float nebN = fbmClouds(nebUv + vec2(uTime * 0.008, 0.0));
               float nebN2 = fbmClouds(nebUv * 1.9 - vec2(1.4, 2.2));
               float nebMask = smoothstep(0.36, 0.74, nebN * 0.65 + nebN2 * 0.35)
                 * smoothstep(0.16, 0.27, elev)
                 * (1.0 - smoothstep(0.46, 0.72, elev));
-              // Rich cyan-turquoise cosmic clouds flanking upper-right & upper-left just like reference
-              float pocket = 0.62 + 0.45 * smoothstep(0.08, 0.65, abs(az - 0.12));
+              float pocket = 0.62 + 0.45 * smoothstep(0.08, 0.65, abs(sin(worldAz - 0.12)));
               skyCol += vec3(0.0, 0.78, 1.0) * nebMask * pocket * 0.78 * (1.0 - uCloudCover * 0.88);
             }
           } else {
             // Neon City
-            vec3 nadirCol = vec3(0.04, 0.02, 0.11);
-            vec3 horCol   = vec3(0.24, 0.08, 0.42);
+            vec3 nadirCol = vec3(0.032, 0.016, 0.095);
+            vec3 horCol   = vec3(0.28, 0.09, 0.46);
             vec3 midCol   = vec3(0.09, 0.035, 0.23);
             vec3 topCol   = vec3(0.028, 0.012, 0.09);
             vec3 upper = mix(horCol, midCol, smoothstep(0.0, 0.22, max(0.0, elev)));
             upper = mix(upper, topCol, smoothstep(0.18, 0.68, max(0.0, elev)));
-            skyCol = mix(nadirCol, upper, smoothstep(-0.10, 0.04, elev));
+            skyCol = mix(nadirCol, upper, smoothstep(-0.015, 0.02, elev));
           }
 
-          // 2) Procedural twinkling stars across upper sky (zero extra geometry or draw calls)
+          // 2) Procedural 360° world-anchored twinkling stars across upper sky
           if (elev > 0.05) {
-            float az = atan(rayDir.x, -rayDir.z);
-            float el = asin(clamp(rayDir.y, -1.0, 1.0));
-            vec2 starGrid = vec2(az * 34.0, el * 34.0);
+            float el = asin(clamp(worldRay.y, -1.0, 1.0));
+            vec2 starGrid = vec2(worldAz * 34.0, el * 34.0);
             vec2 cell = floor(starGrid);
             vec2 f = fract(starGrid) - 0.5;
             float rnd = hash21(cell);
@@ -326,17 +420,16 @@ function UnifiedSynthwaveSky({
             }
           }
 
-          // 3) Synthwave Horizon Sun / Palm Grove Stacked Double Cosmic Moon + Blazing Horizon Sun
-          if (rayDir.z < -0.15) {
-            float invZ = 1.0 / max(0.15, -rayDir.z);
-            vec2 proj = vec2(rayDir.x * invZ, rayDir.y * invZ - uSunElev);
+          // 3) 360° World-Anchored Synthwave Horizon Sun / Palm Grove Stacked Double Cosmic Moon
+          if (worldRay.z < -0.15) {
+            float invZ = 1.0 / max(0.15, -worldRay.z);
+            vec2 proj = vec2(worldRay.x * invZ, elev * invZ - uSunElev);
             vec2 sunP = proj / max(0.05, uSunRadius);
             float sunD = length(sunP);
             float sunVis = clamp(1.0 - uCloudCover * 0.72, 0.18, 1.0);
 
             if (uTheme > 0.5 && uTheme < 1.5) {
               // PALM GROVE: Iconic stacked double cosmic moon + radiant low horizon sun core + sunset clouds
-              // Soft magenta-coral halo around the twin moons
               float outerHalo = exp(-sunD * sunD * 0.65) * 0.34;
               skyCol += vec3(1.0, 0.28, 0.68) * outerHalo * sunVis;
 
@@ -349,7 +442,6 @@ function UnifiedSynthwaveSky({
                 vec3 upperDark = vec3(0.42, 0.07, 0.66);
                 vec3 upperBright = vec3(1.0, 0.38, 0.98);
                 vec3 upperCol = mix(upperDark, upperBright, smoothstep(0.24, 0.80, lunarTex));
-                // Crisp luminous pink-white rim highlight along the top crescent arc
                 float rimGlow = smoothstep(0.76, 0.99, upperD) * smoothstep(-0.05, 0.75, upperP.y);
                 upperCol += vec3(1.0, 0.82, 1.0) * rimGlow * 1.1;
                 skyCol = mix(skyCol, upperCol, clamp(upperEdge * sunVis, 0.0, 1.0));
@@ -359,7 +451,6 @@ function UnifiedSynthwaveSky({
               if (sunD < 1.03) {
                 float yMoon = clamp(sunP.y * 0.5 + 0.5, 0.0, 1.0);
                 float moonEdge = 1.0 - smoothstep(0.96, 1.01, sunD);
-                // High-contrast marbled lunar craters & maria
                 float m1 = fbmClouds(sunP * 3.8 + vec2(1.1, 2.8));
                 float m2 = fbmClouds(sunP * 8.0 - vec2(2.6, 0.9));
                 float craters = smoothstep(0.28, 0.74, m1 * 0.65 + m2 * 0.35);
@@ -373,47 +464,17 @@ function UnifiedSynthwaveSky({
                 vec3 brightPatch = mix(vec3(1.0, 0.96, 0.70), vec3(1.0, 0.84, 0.78), yMoon);
                 vec3 moonCol = mix(baseMoon * 0.72, brightPatch, craters * 0.92);
 
-                // Luminous golden-white top rim & intense warm glow near bottom horizon sun
                 float topRim = smoothstep(0.84, 0.99, sunD) * smoothstep(-0.1, 0.85, sunP.y);
                 moonCol += vec3(1.0, 0.90, 0.74) * topRim * 0.62;
                 moonCol = mix(moonCol, vec3(1.0, 0.95, 0.70), smoothstep(0.26, 0.0, yMoon) * 0.72);
                 skyCol = mix(skyCol, moonCol, clamp(moonEdge * sunVis, 0.0, 1.0));
               }
 
-              // C) Blazing white-gold low horizon sun core right at the road vanishing point
-              vec2 lowSunP = vec2(rayDir.x * invZ, rayDir.y * invZ - 0.015) / 0.048;
+              // C) Blazing white-gold low horizon sun core right at the vanishing point
+              vec2 lowSunP = vec2(worldRay.x * invZ, elev * invZ - 0.015) / 0.048;
               float lowSunD = length(lowSunP);
               float coreBloom = exp(-lowSunD * lowSunD * 0.25) * 0.68 + exp(-lowSunD * lowSunD * 1.9) * 0.95;
-              skyCol += vec3(1.0, 0.94, 0.70) * coreBloom * smoothstep(-0.04, 0.03, elev) * sunVis;
-
-              // D) Billowing sunset hot-pink & coral cumulus clouds flanking left and right of the twin moons
-              if (elev > 0.005 && elev < 0.34) {
-                float az = atan(rayDir.x, -rayDir.z);
-                float wingMask = smoothstep(0.14, 0.34, abs(az));
-                vec2 cUv = vec2(az * 4.8 + sign(az) * uTime * 0.012, elev * 8.4);
-                float cn = fbmClouds(cUv);
-                float cn2 = fbmClouds(cUv * 2.0 + vec2(3.7, -1.2));
-                float billow = smoothstep(0.40, 0.74, cn * 0.68 + cn2 * 0.32);
-                float heightEnv = smoothstep(0.01, 0.075, elev) * (1.0 - smoothstep(0.18, 0.33, elev));
-                float cloudAlpha = billow * wingMask * heightEnv * (1.0 - uCloudCover * 0.68);
-
-                vec3 cloudBelly = vec3(0.20, 0.06, 0.34);
-                vec3 cloudLit = mix(vec3(1.0, 0.44, 0.58), vec3(1.0, 0.20, 0.68), smoothstep(0.04, 0.22, elev));
-                vec3 pinkCloudCol = mix(cloudBelly, cloudLit, smoothstep(0.42, 0.76, cn2));
-                skyCol = mix(skyCol, pinkCloudCol, clamp(cloudAlpha * 0.94, 0.0, 0.94));
-              }
-
-              // E) Distant serrated coastal island/mountain horizon silhouette
-              float azH = atan(rayDir.x, -rayDir.z);
-              float peakWave =
-                0.012 +
-                0.020 * abs(sin(azH * 5.2 + 0.4)) +
-                0.014 * abs(sin(azH * 11.7 - 1.1)) +
-                0.009 * sin(azH * 21.3) * 0.5 +
-                0.042 * smoothstep(0.28, 0.78, abs(azH));
-              float ridgeMask = (1.0 - smoothstep(peakWave - 0.004, peakWave + 0.005, elev)) * smoothstep(-0.02, 0.004, elev);
-              vec3 distantRidgeCol = mix(vec3(0.14, 0.04, 0.22), vec3(0.07, 0.02, 0.14), smoothstep(0.15, 0.7, abs(azH)));
-              skyCol = mix(skyCol, distantRidgeCol, ridgeMask * 0.88);
+              skyCol += vec3(1.0, 0.94, 0.70) * coreBloom * smoothstep(-0.02, 0.03, elev) * sunVis;
             } else {
               // Soft outer halo glow around the horizon sun (Neon City, Cloud Horizon, Island Causeway)
               float halo = exp(-sunD * sunD * 1.45) * 0.24;
@@ -464,14 +525,49 @@ function UnifiedSynthwaveSky({
                   sunCol *= 1.1;
                 }
 
+                // Clip bottom of sun cleanly at the exact terrain horizon line (elev == 0)
+                alpha *= smoothstep(-0.008, 0.01, elev);
                 skyCol = mix(skyCol, sunCol, clamp(alpha * sunVis, 0.0, 1.0));
               }
             }
           }
 
-          // 4) Dynamic weather: brooding procedural storm clouds, coastal fog veil & lightning sheet flash
+          // 3b) 360° Horizon Silhouettes anchored solidly down to nadir (ZERO gap beneath skybox objects)
+          if (uTheme < 0.5) {
+            // Neon City: 360-degree illuminated cyberpunk skyline along the bottom of the skybox
+            renderNeonCitySkyline(worldAz, elev, skyCol);
+          } else if (uTheme > 0.5 && uTheme < 1.5) {
+            // Palm Grove: 360° billowing sunset clouds & solid distant coastal mountain range
+            if (elev > 0.005 && elev < 0.34) {
+              float wingMask = smoothstep(0.14, 0.34, abs(sin(worldAz))) * 0.85 + 0.15;
+              vec2 cUv = vec2(worldAz * 4.8 + uTime * 0.012, elev * 8.4);
+              float cn = fbmClouds(cUv);
+              float cn2 = fbmClouds(cUv * 2.0 + vec2(3.7, -1.2));
+              float billow = smoothstep(0.40, 0.74, cn * 0.68 + cn2 * 0.32);
+              float heightEnv = smoothstep(0.01, 0.075, elev) * (1.0 - smoothstep(0.18, 0.33, elev));
+              float cloudAlpha = billow * wingMask * heightEnv * (1.0 - uCloudCover * 0.68);
+
+              vec3 cloudBelly = vec3(0.20, 0.08, 0.38);
+              vec3 cloudLit = mix(vec3(1.0, 0.44, 0.58), vec3(1.0, 0.20, 0.68), smoothstep(0.04, 0.22, elev));
+              vec3 pinkCloudCol = mix(cloudBelly, cloudLit, smoothstep(0.42, 0.76, cn2));
+              skyCol = mix(skyCol, pinkCloudCol, clamp(cloudAlpha * 0.94, 0.0, 0.94));
+            }
+
+            // Solid coastal ridge silhouette extending all the way down below elev <= 0 (zero gap)
+            float peakWave =
+              0.014 +
+              0.020 * abs(sin(worldAz * 5.0 + 0.4)) +
+              0.014 * abs(sin(worldAz * 11.0 - 1.1)) +
+              0.008 * sin(worldAz * 20.0) * 0.5 +
+              0.036 * smoothstep(0.26, 0.85, abs(sin(worldAz)));
+            float ridgeMask = 1.0 - smoothstep(peakWave - 0.004, peakWave + 0.005, elev);
+            vec3 distantRidgeCol = mix(vec3(0.13, 0.16, 0.36), vec3(0.07, 0.10, 0.24), smoothstep(0.15, 0.7, abs(sin(worldAz))));
+            skyCol = mix(skyCol, distantRidgeCol, ridgeMask * 0.95);
+          }
+
+          // 4) Dynamic weather: 360° world-anchored storm clouds, dense distance fog veil & lightning flash
           if (uCloudCover > 0.01 && elev > -0.04) {
-            vec2 cloudUv = rayDir.xz / max(0.14, elev + 0.22);
+            vec2 cloudUv = worldRay.xz / max(0.14, elev + 0.22);
             cloudUv *= 1.15;
             cloudUv.x += uTime * 0.045;
             cloudUv.y -= uTime * 0.025;
@@ -483,11 +579,14 @@ function UnifiedSynthwaveSky({
             skyCol = mix(skyCol, cloudCol, clamp(cloudMask * uCloudCover * 0.92, 0.0, 0.94));
           }
 
-          // Overcast storm darkening & misty coastal horizon fog band
+          // Overcast storm darkening & thick far-range atmospheric fog dissolve matching scene.fog
           skyCol *= (1.0 - uStormDarkness * 0.42);
-          float mistBand = (1.0 - smoothstep(0.0, 0.32, max(0.0, elev))) * uFogFactor;
-          vec3 mistCol = mix(vec3(0.14, 0.19, 0.30), vec3(0.24, 0.28, 0.40), 1.0 - uStormDarkness);
-          skyCol = mix(skyCol, mistCol, clamp(mistBand * 0.75, 0.0, 0.78));
+          if (uFogFactor > 0.005) {
+            float fogHorizon = (1.0 - smoothstep(0.02, 0.56, max(0.0, elev))) * uFogFactor;
+            float fogUpper = 0.34 * uFogFactor;
+            float fogMix = clamp(max(fogHorizon * 0.96, fogUpper), 0.0, 0.97);
+            skyCol = mix(skyCol, uFogColor, fogMix);
+          }
 
           // Lightning sheet illumination across upper clouds & horizon
           skyCol += vec3(0.42, 0.58, 0.85) * uLightningFlash * (0.28 + 0.45 * smoothstep(0.0, 0.45, max(0.0, elev)));
@@ -511,6 +610,7 @@ function UnifiedSynthwaveSky({
     const dt = Math.min(0.1, delta);
     const cam = state.camera as THREE.PerspectiveCamera;
     const params = getUnifiedSkyThemeParams(theme);
+    const rt = runtimeRef.current;
 
     // Extract camera basis into module-level scratch vectors (ZERO allocations)
     cam.matrixWorld.extractBasis(_camRight, _camUp, _camForward);
@@ -522,18 +622,20 @@ function UnifiedSynthwaveSky({
     material.uniforms.uAspect.value = cam.aspect;
     material.uniforms.uTanHalfFov.value = Math.tan(THREE.MathUtils.degToRad(cam.fov * 0.5));
     material.uniforms.uTime.value += dt;
+    material.uniforms.uWorldYaw.value = rt.worldHeadingRad;
+    material.uniforms.uHorizonElev.value = rt.horizonElevRad;
 
-    const grade = runtimeRef.current.currentGrade;
-    const targetPitch = grade * 0.26;
     const damp = Math.min(1, dt * 4);
-    material.uniforms.uPitchOffset.value +=
-      (targetPitch - material.uniforms.uPitchOffset.value) * damp;
-
-    const targetSunElev = params.sunBaseElev + grade * 0.72;
+    const targetSunElev = params.sunBaseElev + rt.currentGrade * 0.38;
     material.uniforms.uSunElev.value +=
       (targetSunElev - material.uniforms.uSunElev.value) * damp;
 
-    const w = runtimeRef.current.weather.current;
+    const sceneFog = state.scene.fog;
+    if (sceneFog && 'color' in sceneFog) {
+      (material.uniforms.uFogColor.value as THREE.Color).copy(sceneFog.color);
+    }
+
+    const w = rt.weather.current;
     material.uniforms.uCloudCover.value = w.cloudCover;
     material.uniforms.uStormDarkness.value = w.stormDarkness;
     material.uniforms.uLightningFlash.value = w.lightningFlash;
@@ -991,21 +1093,22 @@ function updateSidewalkFromCenterCache(geo: THREE.BufferGeometry, side: -1 | 1):
     const z = STRIP_Z[i];
     const idx = i * 12;
 
-    const edgeLiftY = curbInnerX * sb;
+    const bankLift = ROAD_HALF_WIDTH * Math.abs(sb);
+    const edgeLiftY = curbInnerX * sb + bankLift;
 
-    // 0: Curb bottom welded flush to banked road edge
+    // 0: Curb bottom welded flush to lifted banked road edge (low side stays at ground height)
     arr[idx + 0] = cx + curbInnerX * cb;
     arr[idx + 1] = cy + edgeLiftY - 0.03;
     arr[idx + 2] = z;
 
-    // 1: Curb top lip following banked road edge
+    // 1: Curb top lip following lifted banked road edge
     arr[idx + 3] = cx + curbTopX * cb;
-    arr[idx + 4] = cy + curbTopX * sb + NEON_CITY_SIDEWALK_HEIGHT;
+    arr[idx + 4] = cy + curbTopX * sb + bankLift + NEON_CITY_SIDEWALK_HEIGHT;
     arr[idx + 5] = z;
 
     // 2: Outer edge of double-wide paved sidewalk (blends cleanly back to city grade)
     arr[idx + 6] = cx + pavedOuterX;
-    arr[idx + 7] = cy + edgeLiftY * 0.28 + NEON_CITY_SIDEWALK_HEIGHT;
+    arr[idx + 7] = cy + edgeLiftY * 0.32 + NEON_CITY_SIDEWALK_HEIGHT;
     arr[idx + 8] = z;
 
     // 3: Far outer city floor apron (zero gaps under or between skyscrapers)
@@ -1395,17 +1498,19 @@ function NeonCityScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<Wo
       let visFar = 0;
       for (let i = 0; i < farSkylineCount; i += sceneryStride) {
         const f = farSkylineSeeds[i];
-        const cy = f.h * 0.5 - 6 + skylineLiftY;
+        // Extend tower foundations deeply downward (-22m) so skyline towers never show a bottom gap
+        const totalH = f.h + 18;
+        const cy = totalH * 0.5 - 24 + skylineLiftY;
         if (
           useFrustum &&
-          !isAabbInFrustum(planes, f.x, cy, f.z, f.w * 0.5 + 1, f.h * 0.5 + 1, f.d * 0.5 + 1)
+          !isAabbInFrustum(planes, f.x, cy, f.z, f.w * 0.5 + 1, totalH * 0.5 + 1, f.d * 0.5 + 1)
         ) {
           rt.culledInstances += 1;
           continue;
         }
         _dummy.position.set(f.x, cy, f.z);
         _dummy.rotation.set(0, 0, 0);
-        _dummy.scale.set(f.w, f.h, f.d);
+        _dummy.scale.set(f.w, totalH, f.d);
         _dummy.updateMatrix();
         farSkylineRef.current.setMatrixAt(visFar, _dummy.matrix);
         visFar += 1;
@@ -1691,25 +1796,26 @@ function createPalmFloorTexture(
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#090418';
+  // Day-for-night moonlit cobalt-blue coastal terrain base so both sides of the road stay readable
+  ctx.fillStyle = '#1b3568';
   ctx.fillRect(0, 0, 256, 256);
 
-  // Organic coastal sand/foliage & dark twilight water ripple bands
+  // Moonlit sandy coastal dunes, surf ripples & cool blue terrain contours
   for (let y = 0; y < 256; y += 6) {
     const wave = Math.sin(y * 0.21) * 0.5 + 0.5;
     ctx.fillStyle =
       y % 12 === 0
-        ? `rgba(180, 42, 128, ${0.06 + wave * 0.07})`
-        : `rgba(42, 24, 88, ${0.12 + wave * 0.08})`;
+        ? `rgba(88, 158, 245, ${0.18 + wave * 0.14})`
+        : `rgba(42, 86, 168, ${0.22 + wave * 0.14})`;
     ctx.fillRect(0, y, 256, 3);
   }
 
-  // Subtle scattered twilight sheen glints across the ocean horizon
-  for (let i = 0; i < 42; i++) {
+  // Scattered silver-blue moonlight glints + warm sunset-magenta rim flecks
+  for (let i = 0; i < 48; i++) {
     const hx = ((i * 73.1) % 240) + 4;
     const hy = ((i * 41.7) % 244) + 4;
-    const len = 10 + (i % 5) * 6;
-    ctx.fillStyle = i % 3 === 0 ? 'rgba(255, 118, 178, 0.14)' : 'rgba(110, 170, 255, 0.09)';
+    const len = 12 + (i % 5) * 6;
+    ctx.fillStyle = i % 4 === 0 ? 'rgba(255, 128, 194, 0.22)' : 'rgba(156, 214, 255, 0.28)';
     ctx.fillRect(hx, hy, len, 2);
   }
 
@@ -1939,9 +2045,9 @@ function PalmGroveScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<W
           rt.freeRideTerrain
         );
         const bank = sampleRoadBankAtZ(dist, z, rt);
-        const edgeBankY = p.side * ROAD_HALF_WIDTH * Math.sin(bank);
+        const edgeBankY = p.side * ROAD_HALF_WIDTH * Math.sin(bank) + computeRoadBankLift(bank);
         const xBase = _sample.x + p.side * p.latOffset;
-        const yBase = _sample.y + edgeBankY * 0.42 - 0.14;
+        const yBase = _sample.y + edgeBankY * 0.35 - 0.14;
         const cy = yBase + p.height * 0.5;
         if (
           useFrustum &&
@@ -2007,9 +2113,9 @@ function PalmGroveScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<W
           rt.freeRideTerrain
         );
         const bank = sampleRoadBankAtZ(dist, z, rt);
-        const edgeBankY = s.side * ROAD_HALF_WIDTH * Math.sin(bank);
+        const edgeBankY = s.side * ROAD_HALF_WIDTH * Math.sin(bank) + computeRoadBankLift(bank);
         const x = _sample.x + s.side * s.latOffset;
-        const y = _sample.y + edgeBankY * 0.48 - 0.12;
+        const y = _sample.y + edgeBankY * 0.40 - 0.12;
         if (useFrustum && !isSphereInFrustum(planes, x, y + 0.6, z, 2.2)) {
           rt.culledInstances += 1;
           continue;
@@ -2047,25 +2153,35 @@ function PalmGroveScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<W
 
   return (
     <group>
-      {/* Deep dark twilight coastal shoreline & sunset-shimmer ocean ribbon (unwashed dark tone) */}
+      {/* Day-for-night cool moonlit blue coastal shoreline & ocean terrain (clearly readable at night) */}
       <mesh geometry={floorGeo} frustumCulled={false}>
-        <meshBasicMaterial
+        <meshStandardMaterial
           map={floorTex}
-          color="#ffffff"
+          color="#72a2eb"
+          emissive="#112654"
+          emissiveIntensity={0.42}
+          roughness={0.78}
+          metalness={0.18}
           polygonOffset
           polygonOffsetFactor={2}
           polygonOffsetUnits={2}
         />
       </mesh>
 
-      {/* Solid deep-plum silhouetted distant coastal mountain ridges (no wireframe, no gray glare) */}
+      {/* Moonlit blue-indigo distant coastal mountain ridges */}
       <group ref={terrainGroupRef}>
         <mesh geometry={mountainGeo} position={[0, -0.6, -182]}>
-          <meshBasicMaterial color="#120520" />
+          <meshStandardMaterial
+            color="#203d78"
+            emissive="#0e1f48"
+            emissiveIntensity={0.38}
+            roughness={0.86}
+            metalness={0.08}
+          />
         </mesh>
       </group>
 
-      {/* Flanking billowing pink-coral cumulus sunset clouds (2 tris per sprite) */}
+      {/* Flanking billowing pink-coral cumulus sunset clouds (2 tris per sprite; dissolves cleanly in Fog) */}
       <instancedMesh
         ref={sideCloudRef}
         args={[undefined, undefined, sideCloudCount]}
@@ -2078,18 +2194,24 @@ function PalmGroveScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<W
           transparent
           opacity={0.74}
           depthWrite={false}
-          fog={false}
+          fog={true}
           side={THREE.DoubleSide}
         />
       </instancedMesh>
 
-      {/* Spiky silhouetted tropical roadside grasses & coastal ferns */}
+      {/* Moonlit blue-teal tropical roadside grasses & coastal ferns */}
       <instancedMesh
         ref={scrubRef}
         args={[scrubGeo, undefined, scrubCount]}
         frustumCulled={false}
       >
-        <meshBasicMaterial color="#180524" side={THREE.DoubleSide} />
+        <meshStandardMaterial
+          color="#214678"
+          emissive="#0d2044"
+          emissiveIntensity={0.40}
+          roughness={0.84}
+          side={THREE.DoubleSide}
+        />
       </instancedMesh>
 
       {/* Tall gracefully curved dark silhouetted coconut palm trunks */}
@@ -2858,8 +2980,9 @@ function updateEmbankmentFromCenterCache(geo: THREE.BufferGeometry, side: -1 | 1
     const z = STRIP_Z[i];
     const idx = i * 12;
 
-    const innerY = cy + innerX * sb - 0.02;
-    const crestY = cy + crestX * sb - 0.1;
+    const bankLift = ROAD_HALF_WIDTH * Math.abs(sb);
+    const innerY = cy + innerX * sb + bankLift - 0.02;
+    const crestY = cy + crestX * sb + bankLift - 0.1;
     const midY = Math.min(crestY - 0.68, cy - CAUSEWAY_EMBANKMENT_DROP_M * 0.54);
 
     // 0: Road shoulder edge welded flush to banked asphalt edge
@@ -3283,7 +3406,7 @@ function CausewayEmbankmentScenery({
         const bBank = sampleRoadBankAtZ(dist, z, rt);
         const shoulderLat = b.side * (ROAD_HALF_WIDTH + 1.2);
         const bx = _sample.x + shoulderLat * Math.cos(bBank);
-        const by = _sample.y + shoulderLat * Math.sin(bBank) - 0.08;
+        const by = _sample.y + shoulderLat * Math.sin(bBank) + computeRoadBankLift(bBank) - 0.08;
         if (useFrustum && !isSphereInFrustum(planes, bx, by + 0.55, z, 1.1)) {
           rt.culledInstances += 1;
           continue;
@@ -3316,11 +3439,20 @@ function CausewayEmbankmentScenery({
       }
     }
 
-    // Track uphill gradient smoothly for the distant Hallig island Warft silhouette + pulse beacon
+    // Anchor the distant Hallig island Warft cleanly into the Wadden Sea at z = -252 (zero floating gap)
     if (halligGroupRef.current) {
-      const targetY = -CAUSEWAY_EMBANKMENT_DROP_M + rt.currentGrade * 165;
-      halligLiftRef.current += (targetY - halligLiftRef.current) * Math.min(1, delta * 4);
+      sampleRoadAtZ(
+        dist,
+        -252,
+        _sample,
+        rt.elevationProfile,
+        rt.workoutElapsedSec,
+        rt.freeRideTerrain
+      );
+      const targetY = _sample.y - CAUSEWAY_EMBANKMENT_DROP_M;
+      halligLiftRef.current += (targetY - halligLiftRef.current) * Math.min(1, delta * 6);
       halligGroupRef.current.position.y = halligLiftRef.current;
+      halligGroupRef.current.position.x = _sample.x + 64;
     }
     if (beaconMatRef.current) {
       const pulse = 0.65 + 0.35 * Math.sin(t * 2.4);
@@ -3398,9 +3530,9 @@ function CausewayEmbankmentScenery({
       </instancedMesh>
 
       {/* Distant Hallig Island Mound (Warft) Silhouette + Pulsing Coastal Navigation Beacon */}
-      <group ref={halligGroupRef} position={[68, -CAUSEWAY_EMBANKMENT_DROP_M, -286]}>
-        {/* Low flat Hallig earth dike mound */}
-        <mesh position={[0, 2.2, 0]} scale={[36, 4.4, 10]}>
+      <group ref={halligGroupRef} position={[64, -CAUSEWAY_EMBANKMENT_DROP_M, -252]}>
+        {/* Deeply grounded Hallig earth dike mound (top at +2.2m, submerged skirt down to -13.8m) */}
+        <mesh position={[0, -5.8, 0]} scale={[38, 16.0, 14]}>
           <cylinderGeometry args={[0.72, 1.0, 1, 8]} />
           <meshBasicMaterial color="#151b32" />
         </mesh>

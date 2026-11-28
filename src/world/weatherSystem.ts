@@ -275,7 +275,7 @@ export function computeOverlayWeatherTargets(
   let wetnessBoost = 0;
 
   if (overlays.fog) {
-    fogFactor = Math.max(fogFactor, 0.9);
+    fogFactor = Math.max(fogFactor, 1.0);
     stormDarkness += 0.16;
     wetnessBoost = Math.max(wetnessBoost, 0.16);
   }
@@ -485,4 +485,43 @@ export function stepWeatherRuntime(
   cur.lightningFlash = state.lightningFlash;
   cur.lightningBoltSeed = state.lightningBoltSeed;
   return cur;
+}
+
+export interface DistanceFogRange {
+  near: number;
+  far: number;
+}
+
+/**
+ * Compute linear distance fog (near, far) in meters so:
+ * - Close range (0..~22m) stays crystal clear (0% fog around cyclist & near road)
+ * - Mid range builds natural atmospheric depth
+ * - Far range becomes dramatically denser when Fog / Rain / Storm or scenery crossfade is active
+ */
+export function computeDistanceFogRange(
+  baseNear: number,
+  baseFar: number,
+  fogFactor: number,
+  rainIntensity: number,
+  stormDarkness: number,
+  transitionVeil = 0
+): DistanceFogRange {
+  const f = Math.max(0, Math.min(1, fogFactor));
+  const r = Math.max(0, Math.min(1, rainIntensity));
+  const s = Math.max(0, Math.min(1, stormDarkness));
+  const v = Math.max(0, Math.min(1, transitionVeil));
+
+  // Keep near distance clear close to the rider (~22m in dense fog, ~28m in clear weather),
+  // tightening only during mid-ride scenery crossfade veil
+  const weatherNear = baseNear - f * 5.0 - r * 2.5 - s * 2.0;
+  const near = Math.max(6, weatherNear * (1 - v) + 8 * v);
+
+  // Pull far plane sharply inward when Fog is active so mid-range builds smoothly
+  // and distant objects dissolve into thick opaque fog (~82m)
+  const fogFarTarget = 82;
+  const weatherFarFromFog = baseFar + (fogFarTarget - baseFar) * f;
+  const weatherFar = Math.max(68, weatherFarFromFog - r * 32 - s * 24);
+  const far = Math.max(near + 28, weatherFar * (1 - v) + 46 * v);
+
+  return { near, far };
 }

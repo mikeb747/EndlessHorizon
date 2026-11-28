@@ -21,6 +21,8 @@ export function DiagnosticsOverlay() {
   const minimalMode = useAppStore((s) => s.minimalMode);
   const quality = useAppStore((s) => s.quality);
   const qualityOverride = useAppStore((s) => s.qualityOverride);
+  const fps = useAppStore((s) => s.fps);
+  const frameRateCap = useAppStore((s) => s.frameRateCap);
 
   const [snap, setSnap] = useState<DiagnosticsSnapshot>({
     frameTimeMs: 16.6,
@@ -28,7 +30,7 @@ export function DiagnosticsOverlay() {
     maxSampleGapMs: 0,
     ergWriteLatencyMs: null,
     degradationStage: 0,
-    fpsCap: 60,
+    fpsCap: 0,
     activeDegradations: 'None',
   });
 
@@ -55,6 +57,7 @@ export function DiagnosticsOverlay() {
 
   const gapOk = snap.maxSampleGapMs <= 1500;
   const ergOk = snap.ergWriteLatencyMs === null || snap.ergWriteLatencyMs <= 250;
+  const capLabel = frameRateCap > 0 ? `${frameRateCap} cap` : 'Uncapped';
 
   return (
     <aside
@@ -73,10 +76,16 @@ export function DiagnosticsOverlay() {
       </div>
 
       <div className="space-y-0.5 tabular-nums">
+        <div className="flex justify-between gap-3" data-testid="diagnostics-fps-row">
+          <span className="text-slate-400">FPS:</span>
+          <span className={fps > 0 && fps < 30 ? 'text-amber-300 font-bold' : 'text-cyan-300 font-bold'}>
+            {minimalMode ? 'HUD-Only' : `${fps} FPS (${capLabel})`}
+          </span>
+        </div>
         <div className="flex justify-between gap-3">
           <span className="text-slate-400">Frame Time:</span>
           <span className={snap.frameTimeMs > 25 ? 'text-amber-300 font-bold' : 'text-cyan-200'}>
-            {minimalMode ? 'HUD-Only' : `${snap.frameTimeMs.toFixed(1)} ms (${snap.fpsCap} cap)`}
+            {minimalMode ? 'HUD-Only' : `${snap.frameTimeMs.toFixed(1)} ms`}
           </span>
         </div>
         <div className="flex justify-between gap-3">

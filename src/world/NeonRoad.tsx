@@ -184,11 +184,14 @@ const ROAD_VERTEX_SHADER = `
     float sb = sin(bank);
 
     // Rotate local road cross-section (lateral X, yLift Y) by exact bank angle (up to ±30°)
+    // Lift centerline by ROAD_HALF_WIDTH * |sin(bank)| so the LOW side stays at ground height (y=0)
+    // and the HIGH outer side rises cleanly above terrain without the low side dipping underground.
     vec3 displaced = position;
     float bankedX = position.x * cb - position.y * sb;
     float bankedY = position.x * sb + position.y * cb;
+    float bankLift = ${ROAD_HALF_WIDTH.toFixed(4)} * abs(sb);
     displaced.x = bankedX + prof.x;
-    displaced.y = bankedY + prof.y;
+    displaced.y = bankedY + prof.y + bankLift;
 
     vUv = uv;
     vWeight = aRibbonWeight;

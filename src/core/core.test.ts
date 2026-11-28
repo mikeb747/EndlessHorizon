@@ -35,11 +35,13 @@ import {
   CAUSEWAY_EMBANKMENT_TOE_X,
   CLOUD_HORIZON_BUSH_SPACING_M,
   CLOUD_HORIZON_SPRITE_COUNT,
+  computeBankedEdgeY,
   computeBuildingCenterOffset,
   computeCornerLeanAngle,
   computeForwardScrollOffset,
   computeLinearRoadT,
   computeRoadBankAngle,
+  computeRoadBankLift,
   computeRoadSegmentZ,
   computeSpeedStreakParams,
   createWorldRuntime,
@@ -68,6 +70,7 @@ import {
   WORLD_CAMERA_NEAR,
 } from '../world/roadMath';
 import {
+  computeDistanceFogRange,
   computeOverlayWeatherTargets,
   createWeatherRuntimeState,
   DEFAULT_WEATHER_OVERLAYS,
@@ -125,6 +128,8 @@ import {
   MAX_IN_GAME_CURVATURE,
   sampleCompiledRouteCurvature,
   sampleCompiledRouteGps,
+  sampleCompiledRouteProgress,
+  sampleRouteTraversal,
 } from '../recording/gpsRoutes';
 import { BUILT_IN_LINE_ART_ROUTES } from '../recording/gpsLineArtCatalog';
 import { F1_TRACK_ROUTES } from '../recording/f1TracksCatalog';
@@ -2771,3 +2776,87 @@ test('Settings Weather Control Panel toggles Clear, Fog, Rain, Wind, Lightning, 
   assert.equal(rt.current.cloudCover, 0);
   assert.equal(rt.current.lightningFlash, 0);
 });
+
+test('Banked roads keep the low side at ground height (y=0) and raise only the high side', () => {
+  // Flat road: zero lift, both edges at y=0
+  assert.equal(computeRoadBankLift(0), 0);
+  assert.equal(computeBankedEdgeY(-1, 0), 0);
+  assert.equal(computeBankedEdgeY(1, 0), 0);
+
+  // Right turn 30 deg banking (bankRad < 0): right edge (+1) is low side at y=0, left edge (-1) rises
+  const rightBank = -MAX_BANK_ANGLE_RAD;
+  const expectedLift = ROAD_HALF_WIDTH * Math.sin(MAX_BANK_ANGLE_RAD);
+  assert.ok(Math.abs(computeRoadBankLift(rightBank) - expectedLift) < 1e-6);
+  assert.ok(Math.abs(computeBankedEdgeY(1, rightBank)) < 1e-6, 'Low right edge must stay at y=0');
+  assert.ok(
+    Math.abs(computeBankedEdgeY(-1, rightBank) - 2 * expectedLift) < 1e-6,
+    'High left edge must rise by full width * sin(bank)'
+  );
+
+  // Left turn 30 deg banking (bankRad > 0): left edge (-1) is low side at y=0, right edge (+1) rises
+  const leftBank = MAX_BANK_ANGLE_RAD;
+  assert.ok(Math.abs(computeBankedEdgeY(-1, leftBank)) < 1e-6, 'Low left edge must stay at y=0');
+  assert.ok(
+    Math.abs(computeBankedEdgeY(1, leftBank) - 2 * expectedLift) < 1e-6,
+    'High right edge must rise by full width * sin(bank)'
+  );
+});
+
+test('Line routes reverse direction at the end without clearing traced track; Circuit routes loop continuously', () => {
+  // 1) Open Line route (Single-Line Bike)
+  const lineRoute = buildActiveGpsRoute({ presetId: 'bike-line-art', targetDistanceKm: 10 });
+  assert.ok(lineRoute);
+  assert.equal(lineRoute.closedLoop, false);
+  const L = lineRoute.totalLengthM;
+
+  // Mid-first pass: forward direction, partial trace
+  const tHalf = sampleRouteTraversal(lineRoute, L * 0.4);
+  assert.equal(tHalf.direction, 1);
+  assert.ok(Math.abs(tHalf.traced01 - 0.4) < 1e-4);
+  assert.ok(Math.abs(tHalf.riderPos01 - 0.4) < 1e-4);
+
+  // Past the end (1.3 * L): reverses back to 0.7 * L, direction = -1, traced track stays 100% (NEVER cleared)
+  const tReverse = sampleRouteTraversal(lineRoute, L * 1.3);
+  assert.equal(tReverse.direction, -1);
+  assert.equal(tReverse.traced01, 1);
+  assert.ok(Math.abs(tReverse.riderPos01 - 0.7) < 1e-4);
+  assert.equal(sampleCompiledRouteProgress(lineRoute, L * 1.3), 1);
+
+  // GPS position at 1.3 * L matches 0.7 * L identically, and curvature is negated in reverse
+  const fwdGps = sampleCompiledRouteGps(lineRoute, L * 0.7);
+  const revGps = sampleCompiledRouteGps(lineRoute, L * 1.3);
+  assert.ok(Math.abs(fwdGps.latDeg - revGps.latDeg) < 1e-6);
+  assert.ok(Math.abs(fwdGps.lonDeg - revGps.lonDeg) < 1e-6);
+
+  const fwdK = sampleCompiledRouteCurvature(lineRoute, L * 0.7);
+  const revK = sampleCompiledRouteCurvature(lineRoute, L * 1.3);
+  assert.ok(Math.abs(fwdK + revK) < 1e-6, `Expected reverse curvature (${revK}) to negate forward (${fwdK})`);
+
+  // After returning to start (2.25 * L): goes forward again, traced track remains 100%
+  const tThird = sampleRouteTraversal(lineRoute, L * 2.25);
+  assert.equal(tThird.direction, 1);
+  assert.equal(tThird.traced01, 1);
+  assert.ok(Math.abs(tThird.riderPos01 - 0.25) < 1e-4);
+
+  // 2) Closed Circuit route (Monaco GP)
+  const circuit = buildActiveGpsRoute({ presetId: 'f1-monaco', targetDistanceKm: 10 });
+  assert.ok(circuit);
+  assert.equal(circuit.closedLoop, true);
+  const cLap2 = sampleRouteTraversal(circuit, circuit.totalLengthM * 1.4);
+  assert.equal(cLap2.direction, 1);
+  assert.equal(cLap2.traced01, 1);
+  assert.ok(Math.abs(cLap2.riderPos01 - 0.4) < 1e-4);
+});
+
+test('Distance-graded fog keeps close range clear while making far range densely opaque', () => {
+  const clear = computeDistanceFogRange(28, 275, 0, 0, 0, 0);
+  const denseFog = computeDistanceFogRange(28, 275, 1, 0, 0, 0);
+
+  // Close range remains clear (>= 22m) even at 100% fog
+  assert.ok(denseFog.near >= 22, `Expected clear close range >= 22m, got ${denseFog.near}`);
+  // Far range drops dramatically into thick opaque fog (<= 110m vs ~275m clear)
+  assert.ok(denseFog.far <= 110, `Expected dense far fog <= 110m, got ${denseFog.far}`);
+  assert.ok(denseFog.far < clear.far * 0.42, `Expected far fog much denser than clear (${denseFog.far} vs ${clear.far})`);
+  assert.ok(denseFog.far > denseFog.near + 40);
+});
+

@@ -13,11 +13,44 @@ interface GpsRoutePreviewSvgProps {
   gpsRecords?: readonly GpsSampleLike[];
   /** Optional 0..1 completion progress along the path (draws glowing ridden segment + rider dot) */
   progress01?: number;
+  /** Optional separate 0..1 highlighted recorded track coverage (stays 1.0 once completed) */
+  tracedProgress01?: number;
+  /** Optional separate 0..1 live rider marker position along the path (supports ping-pong reverse) */
+  riderProgress01?: number;
+  /** When true, automatically sizes viewBox & rendered height to match the route/image aspect ratio */
+  matchAspectRatio?: boolean;
+  /** Target width in px when matchAspectRatio is true (default 176) */
+  targetWidth?: number;
+  /** Min/max rendered height clamp in px when matchAspectRatio is true */
+  minHeight?: number;
+  maxHeight?: number;
   height?: number;
   strokeColor?: string;
   tracedColor?: string;
   className?: string;
   label?: string;
+}
+
+function computePointBounds(rawPoints: readonly NormalizedPoint[]): {
+  spanX: number;
+  spanY: number;
+} {
+  if (rawPoints.length < 2) return { spanX: 1, spanY: 1 };
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < rawPoints.length; i++) {
+    const p = rawPoints[i];
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return {
+    spanX: Math.max(1e-6, maxX - minX),
+    spanY: Math.max(1e-6, maxY - minY),
+  };
 }
 
 function projectToSvgCoords(
@@ -66,102 +99,170 @@ function buildPolylineString(coords: ReadonlyArray<{ sx: number; sy: number }>):
   return coords.map((c) => `${c.sx.toFixed(1)},${c.sy.toFixed(1)}`).join(' ');
 }
 
+function samplePointAtArcFraction(
+  coords: ReadonlyArray<{ sx: number; sy: number }>,
+  cum: Float64Array,
+  total: number,
+  fraction01: number
+): { sx: number; sy: number } {
+  const targetLen = Math.max(0, Math.min(1, fraction01)) * total;
+  for (let i = 1; i < coords.length; i++) {
+    if (cum[i] >= targetLen) {
+      const seg = cum[i] - cum[i - 1];
+      const t = seg > 1e-6 ? (targetLen - cum[i - 1]) / seg : 0;
+      return {
+        sx: coords[i - 1].sx + (coords[i].sx - coords[i - 1].sx) * t,
+        sy: coords[i - 1].sy + (coords[i].sy - coords[i - 1].sy) * t,
+      };
+    }
+  }
+  return coords[coords.length - 1];
+}
+
 export function GpsRoutePreviewSvg({
   points,
   gpsRecords,
   progress01,
+  tracedProgress01,
+  riderProgress01,
+  matchAspectRatio = false,
+  targetWidth = 176,
+  minHeight = 56,
+  maxHeight = 160,
   height = 96,
   strokeColor = '#00f0ff',
   tracedColor = '#ff2a9d',
   className = '',
   label = 'GPS Route Plot',
 }: GpsRoutePreviewSvgProps) {
-  const viewW = 280;
-  const viewH = Math.max(64, Math.round((height / 96) * 116));
+  const effectiveTraced =
+    typeof tracedProgress01 === 'number' ? tracedProgress01 : progress01;
+  const effectiveRider =
+    typeof riderProgress01 === 'number' ? riderProgress01 : progress01;
 
-  const { fullPathStr, tracedPathStr, riderDot, startDot } = useMemo(() => {
-    let source: NormalizedPoint[] = [];
+  const { viewW, viewH, renderHeight, fullPathStr, tracedPathStr, riderDot, startDot } =
+    useMemo(() => {
+      let source: NormalizedPoint[] = [];
 
-    if (gpsRecords && gpsRecords.length >= 2) {
-      let avgLat = 0;
-      for (let i = 0; i < gpsRecords.length; i++) avgLat += gpsRecords[i].latDeg;
-      avgLat /= gpsRecords.length;
-      const cosLat = Math.cos((avgLat * Math.PI) / 180);
+      if (gpsRecords && gpsRecords.length >= 2) {
+        let avgLat = 0;
+        for (let i = 0; i < gpsRecords.length; i++) avgLat += gpsRecords[i].latDeg;
+        avgLat /= gpsRecords.length;
+        const cosLat = Math.cos((avgLat * Math.PI) / 180);
 
-      // Decimate very long rides (>400 samples) for crisp lightweight SVG rendering
-      const step = Math.max(1, Math.floor(gpsRecords.length / 400));
-      for (let i = 0; i < gpsRecords.length; i += step) {
-        source.push({
-          x: gpsRecords[i].lonDeg * cosLat,
-          y: gpsRecords[i].latDeg,
-        });
+        // Decimate very long rides (>400 samples) for crisp lightweight SVG rendering
+        const step = Math.max(1, Math.floor(gpsRecords.length / 400));
+        for (let i = 0; i < gpsRecords.length; i += step) {
+          source.push({
+            x: gpsRecords[i].lonDeg * cosLat,
+            y: gpsRecords[i].latDeg,
+          });
+        }
+        const last = gpsRecords[gpsRecords.length - 1];
+        source.push({ x: last.lonDeg * cosLat, y: last.latDeg });
+      } else if (points && points.length >= 2) {
+        source = points as NormalizedPoint[];
       }
-      const last = gpsRecords[gpsRecords.length - 1];
-      source.push({ x: last.lonDeg * cosLat, y: last.latDeg });
-    } else if (points && points.length >= 2) {
-      source = points as NormalizedPoint[];
-    }
 
-    const coords = projectToSvgCoords(source, viewW, viewH, 10);
-    if (coords.length < 2) {
-      return {
-        fullPathStr: '',
-        tracedPathStr: '',
-        riderDot: null as { sx: number; sy: number } | null,
-        startDot: null as { sx: number; sy: number } | null,
-      };
-    }
+      const vw = matchAspectRatio ? 240 : 280;
+      let vh = Math.max(64, Math.round((height / 96) * 116));
+      let outRenderHeight = height;
 
-    const fullStr = buildPolylineString(coords);
-    let tracedStr = '';
-    let dot: { sx: number; sy: number } | null = null;
-
-    if (typeof progress01 === 'number' && Number.isFinite(progress01)) {
-      const clamped = Math.max(0, Math.min(1, progress01));
-      // Measure cumulative SVG arc length so dot moves smoothly at exact physical pace
-      const cum = new Float64Array(coords.length);
-      for (let i = 1; i < coords.length; i++) {
-        cum[i] =
-          cum[i - 1] +
-          Math.hypot(coords[i].sx - coords[i - 1].sx, coords[i].sy - coords[i - 1].sy);
+      if (matchAspectRatio && source.length >= 2) {
+        const { spanX, spanY } = computePointBounds(source);
+        const routeAspect = Math.max(0.45, Math.min(3.2, spanX / spanY));
+        // Compute SVG height matching the route/image aspect ratio directly (with padding)
+        const desiredH = Math.round(targetWidth / routeAspect);
+        outRenderHeight = Math.max(minHeight, Math.min(maxHeight, desiredH));
+        vh = Math.max(64, Math.round((outRenderHeight / Math.max(60, targetWidth)) * vw));
       }
-      const total = Math.max(1e-6, cum[coords.length - 1]);
-      const targetLen = clamped * total;
 
-      const partial: Array<{ sx: number; sy: number }> = [coords[0]];
-      dot = coords[0];
-      for (let i = 1; i < coords.length; i++) {
-        if (cum[i] <= targetLen) {
-          partial.push(coords[i]);
-          dot = coords[i];
-        } else {
-          const seg = cum[i] - cum[i - 1];
-          const t = seg > 1e-6 ? (targetLen - cum[i - 1]) / seg : 0;
-          const interp = {
-            sx: coords[i - 1].sx + (coords[i].sx - coords[i - 1].sx) * t,
-            sy: coords[i - 1].sy + (coords[i].sy - coords[i - 1].sy) * t,
-          };
-          partial.push(interp);
-          dot = interp;
-          break;
+      const coords = projectToSvgCoords(source, vw, vh, 10);
+      if (coords.length < 2) {
+        return {
+          viewW: vw,
+          viewH: vh,
+          renderHeight: outRenderHeight,
+          fullPathStr: '',
+          tracedPathStr: '',
+          riderDot: null as { sx: number; sy: number } | null,
+          startDot: null as { sx: number; sy: number } | null,
+        };
+      }
+
+      const fullStr = buildPolylineString(coords);
+      let tracedStr = '';
+      let dot: { sx: number; sy: number } | null = null;
+
+      const hasTraced =
+        typeof effectiveTraced === 'number' && Number.isFinite(effectiveTraced);
+      const hasRider =
+        typeof effectiveRider === 'number' && Number.isFinite(effectiveRider);
+
+      if (hasTraced || hasRider) {
+        const cum = new Float64Array(coords.length);
+        for (let i = 1; i < coords.length; i++) {
+          cum[i] =
+            cum[i - 1] +
+            Math.hypot(coords[i].sx - coords[i - 1].sx, coords[i].sy - coords[i - 1].sy);
+        }
+        const total = Math.max(1e-6, cum[coords.length - 1]);
+
+        if (hasTraced) {
+          const clampedTraced = Math.max(0, Math.min(1, effectiveTraced!));
+          if (clampedTraced >= 0.999) {
+            tracedStr = fullStr;
+          } else {
+            const targetLen = clampedTraced * total;
+            const partial: Array<{ sx: number; sy: number }> = [coords[0]];
+            for (let i = 1; i < coords.length; i++) {
+              if (cum[i] <= targetLen) {
+                partial.push(coords[i]);
+              } else {
+                const seg = cum[i] - cum[i - 1];
+                const t = seg > 1e-6 ? (targetLen - cum[i - 1]) / seg : 0;
+                partial.push({
+                  sx: coords[i - 1].sx + (coords[i].sx - coords[i - 1].sx) * t,
+                  sy: coords[i - 1].sy + (coords[i].sy - coords[i - 1].sy) * t,
+                });
+                break;
+              }
+            }
+            tracedStr = buildPolylineString(partial);
+          }
+        }
+
+        if (hasRider) {
+          dot = samplePointAtArcFraction(coords, cum, total, effectiveRider!);
         }
       }
-      tracedStr = buildPolylineString(partial);
-    }
 
-    return {
-      fullPathStr: fullStr,
-      tracedPathStr: tracedStr,
-      riderDot: dot,
-      startDot: coords[0],
-    };
-  }, [points, gpsRecords, progress01, viewW, viewH]);
+      return {
+        viewW: vw,
+        viewH: vh,
+        renderHeight: outRenderHeight,
+        fullPathStr: fullStr,
+        tracedPathStr: tracedStr,
+        riderDot: dot,
+        startDot: coords[0],
+      };
+    }, [
+      points,
+      gpsRecords,
+      effectiveTraced,
+      effectiveRider,
+      matchAspectRatio,
+      targetWidth,
+      minHeight,
+      maxHeight,
+      height,
+    ]);
 
   if (!fullPathStr) {
     return (
       <div
-        className={`flex items-center justify-center rounded border border-cyan-500/20 bg-[#060414]/80 text-[11px] text-slate-400 ${className}`}
-        style={{ height }}
+        className={`flex items-center justify-center rounded border border-cyan-500/20 bg-[#060414]/60 text-[11px] text-slate-400 ${className}`}
+        style={{ height: renderHeight }}
       >
         No GPS route track yet
       </div>
@@ -172,7 +273,7 @@ export function GpsRoutePreviewSvg({
     <svg
       viewBox={`0 0 ${viewW} ${viewH}`}
       width="100%"
-      height={height}
+      height={renderHeight}
       role="img"
       aria-label={label}
       className={`block ${className}`}

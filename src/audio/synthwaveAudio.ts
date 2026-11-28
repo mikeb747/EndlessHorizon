@@ -44,6 +44,7 @@ class SynthwaveAmbientPlayer {
   private nextStepTime = 0;
   private currentStep = 0; // 0..31 (4 bars x 8 eighth-notes per bar)
   private unlocked = false;
+  private backgroundSuspended = false;
 
   private state: SynthwavePlayerState = {
     enabled: true,
@@ -73,7 +74,7 @@ class SynthwaveAmbientPlayer {
       sceneryTheme: next.sceneryTheme,
     });
 
-    const targetGain = computeEffectiveMasterGain(next);
+    const targetGain = this.backgroundSuspended ? 0 : computeEffectiveMasterGain(next);
 
     if (!this.ctx) {
       // Wait for user gesture unlock before creating AudioContext (avoids autoplay warnings)
@@ -104,10 +105,33 @@ class SynthwaveAmbientPlayer {
   }
 
   /**
+   * Immediately pause/suspend audio when the browser tab or app window is minimized/hidden,
+   * and restore cleanly when returned to the foreground.
+   */
+  public setBackgroundSuspended(suspended: boolean): void {
+    if (this.backgroundSuspended === suspended) return;
+    this.backgroundSuspended = suspended;
+    if (suspended) {
+      this.stopScheduler();
+      if (this.ctx && this.masterGain) {
+        const now = this.ctx.currentTime;
+        this.masterGain.gain.cancelScheduledValues(now);
+        this.masterGain.gain.setValueAtTime(0.0001, now);
+      }
+      if (this.ctx && this.ctx.state === 'running') {
+        void this.ctx.suspend().catch(() => {});
+      }
+      return;
+    }
+    this.updateState(this.state);
+  }
+
+  /**
    * Call from any user pointer/keyboard gesture to unlock Web Audio playback cleanly.
    */
   public unlockFromGesture(): void {
     this.unlocked = true;
+    if (this.backgroundSuspended) return;
     const targetGain = computeEffectiveMasterGain(this.state);
     if (targetGain <= 0) return;
 

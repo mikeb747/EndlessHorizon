@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
-import { WorldRuntimeState } from './roadMath';
+import { computeRoadBankLift, WorldRuntimeState } from './roadMath';
 
 interface HoloDataCardsProps {
   visible: boolean;
@@ -156,8 +156,9 @@ function HoloCardPlane({
     if (meshRef.current) {
       const t = state.clock.elapsedTime;
       const bankSin = Math.sin(rt.currentBankAngle);
+      const deckLiftY = computeRoadBankLift(rt.currentBankAngle);
       const bankLiftY =
-        Math.max(0, position[0] * bankSin) + Math.abs(bankSin) * 0.28;
+        deckLiftY + Math.max(0, position[0] * bankSin) + Math.abs(bankSin) * 0.22;
       meshRef.current.position.y =
         position[1] + bankLiftY + Math.sin(t * 1.6 + phaseOffset) * 0.025;
       meshRef.current.rotation.y = rotationY + rt.leanAngle * 0.14;

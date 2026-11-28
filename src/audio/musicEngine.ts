@@ -28,6 +28,7 @@ class AdaptiveMusicEngine {
   private enabled = true;
   private muted = false;
   private paused = false;
+  private backgroundSuspended = false;
   private volume = 0.72;
   private duckAmount = 0; // 0 = no duck, 1 = fully ducked
   private quality: AudioQualityLevel = 'high';
@@ -94,11 +95,11 @@ class AdaptiveMusicEngine {
    */
   public start(): void {
     if (typeof window === 'undefined') return;
-    if (!this.enabled) return;
+    if (!this.enabled || this.backgroundSuspended) return;
 
     void Tone.start()
       .then(() => {
-        if (!this.enabled) return;
+        if (!this.enabled || this.backgroundSuspended) return;
         this.ensureGraph();
         if (!this.initialized) return;
 
@@ -228,6 +229,44 @@ class AdaptiveMusicEngine {
   }
 
   /**
+   * Immediately silence & suspend Tone.js AudioContext + Transport when the game is minimized
+   * or backgrounded, and cleanly resume when returned to the foreground.
+   */
+  public setBackgroundSuspended(suspended: boolean): void {
+    if (this.backgroundSuspended === suspended) return;
+    this.backgroundSuspended = suspended;
+    if (!this.initialized) return;
+
+    const rawCtx = Tone.getContext().rawContext as AudioContext | undefined;
+    const transport = Tone.getTransport();
+
+    if (suspended) {
+      if (this.masterGain) {
+        const now = Tone.now();
+        this.masterGain.gain.cancelScheduledValues(now);
+        this.masterGain.gain.setValueAtTime(0.0001, now);
+      }
+      if (this.started && transport.state === 'started') {
+        transport.pause();
+      }
+      if (rawCtx && typeof rawCtx.suspend === 'function' && rawCtx.state === 'running') {
+        void rawCtx.suspend().catch(() => {});
+      }
+      return;
+    }
+
+    if (rawCtx && typeof rawCtx.resume === 'function' && rawCtx.state === 'suspended') {
+      void rawCtx.resume().catch(() => {});
+    }
+    if (this.started && this.enabled) {
+      if (transport.state === 'paused') {
+        transport.start();
+      }
+      this.applyMasterGain(0.35);
+    }
+  }
+
+  /**
    * Update graphics/performance quality budget (Low disables reverb, high arp & lead).
    */
   public setQuality(quality: AudioQualityLevel, isTouchDevice = false): void {
@@ -286,7 +325,7 @@ class AdaptiveMusicEngine {
 
   private applyMasterGain(rampSec: number): void {
     if (!this.masterGain) return;
-    const audible = this.enabled && !this.muted;
+    const audible = this.enabled && !this.muted && !this.backgroundSuspended;
     // Perceptual volume curve with safe headroom cap (0.72)
     const target = audible && this.volume > 0.001 ? Math.pow(this.volume, 1.45) * 0.72 : 0.0001;
     this.masterGain.gain.rampTo(target, rampSec);

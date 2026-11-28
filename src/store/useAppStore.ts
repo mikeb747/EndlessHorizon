@@ -85,6 +85,7 @@ export type ModalType = 'devices' | 'settings' | 'summary' | 'rides' | null;
 export type SceneryTheme = 'neon-city' | 'palm-grove' | 'cloud-horizon' | 'causeway-embankment';
 export type SceneryCycleMinutes = 0 | 5 | 10 | 15;
 export type QualityLevel = 'low' | 'medium' | 'high';
+export type FrameRateCap = 0 | 30 | 60 | 144;
 export type WorkoutRunState = 'idle' | 'running' | 'paused' | 'completed';
 export type RideMode = 'workout' | 'freeride';
 
@@ -116,6 +117,8 @@ interface PersistedSettings {
   customGpsRouteClosed: boolean;
   quality: QualityLevel;
   qualityOverride: QualityLevel | null;
+  frameRateCap: FrameRateCap;
+  particlesEnabled: boolean;
   minimalMode: boolean;
   showDiagnostics: boolean;
   showHoloCards: boolean;
@@ -150,7 +153,7 @@ function loadPersistedSettings(): PersistedSettings {
   const defaults: PersistedSettings = {
     ftp: 250,
     sceneryTheme: 'neon-city',
-    sceneryCycleMinutes: 0,
+    sceneryCycleMinutes: 5,
     weatherMode: 'cycle',
     weatherOverlays: { ...DEFAULT_WEATHER_OVERLAYS },
     gpsRoutePreset: 'bike-line-art',
@@ -160,6 +163,8 @@ function loadPersistedSettings(): PersistedSettings {
     customGpsRouteClosed: false,
     quality: initialAutoQuality.quality,
     qualityOverride: null,
+    frameRateCap: 0,
+    particlesEnabled: true,
     minimalMode: false,
     showDiagnostics: false,
     showHoloCards: true,
@@ -261,6 +266,17 @@ function loadPersistedSettings(): PersistedSettings {
         parsed.qualityOverride === 'high'
           ? parsed.qualityOverride
           : defaults.quality,
+      frameRateCap:
+        parsed.frameRateCap === 0 ||
+        parsed.frameRateCap === 30 ||
+        parsed.frameRateCap === 60 ||
+        parsed.frameRateCap === 144
+          ? parsed.frameRateCap
+          : defaults.frameRateCap,
+      particlesEnabled:
+        typeof parsed.particlesEnabled === 'boolean'
+          ? parsed.particlesEnabled
+          : defaults.particlesEnabled,
       minimalMode:
         typeof parsed.minimalMode === 'boolean' ? parsed.minimalMode : defaults.minimalMode,
       showDiagnostics:
@@ -406,6 +422,8 @@ export interface AppState {
   qualityOverride: QualityLevel | null;
   autoDetectedQuality: QualityLevel;
   autoQualityReason: string;
+  frameRateCap: FrameRateCap;
+  particlesEnabled: boolean;
   minimalMode: boolean;
   showDiagnostics: boolean;
   showHoloCards: boolean;
@@ -529,6 +547,8 @@ export interface AppState {
   setCustomGpsRoute: (name: string, points: NormalizedPoint[], closedLoop: boolean) => void;
   setQuality: (quality: QualityLevel) => void;
   setQualityAuto: () => void;
+  setFrameRateCap: (cap: FrameRateCap) => void;
+  setParticlesEnabled: (enabled: boolean) => void;
   setMinimalMode: (enabled: boolean) => void;
   setShowDiagnostics: (show: boolean) => void;
   setShowHoloCards: (show: boolean) => void;
@@ -1068,6 +1088,8 @@ function persistFromStore(): void {
     customGpsRouteClosed: s.customGpsRouteClosed,
     quality: s.quality,
     qualityOverride: s.qualityOverride,
+    frameRateCap: s.frameRateCap,
+    particlesEnabled: s.particlesEnabled,
     minimalMode: s.minimalMode,
     showDiagnostics: s.showDiagnostics,
     showHoloCards: s.showHoloCards,
@@ -1108,6 +1130,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   qualityOverride: initialSettings.qualityOverride,
   autoDetectedQuality: initialAutoQuality.quality,
   autoQualityReason: initialAutoQuality.reason,
+  frameRateCap: initialSettings.frameRateCap,
+  particlesEnabled: initialSettings.particlesEnabled,
   minimalMode: initialSettings.minimalMode,
   showDiagnostics: initialSettings.showDiagnostics,
   showHoloCards: initialSettings.showHoloCards,
@@ -2028,6 +2052,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     const autoQ = get().autoDetectedQuality;
     graphicsGovernor.setBaseQuality(autoQ);
     set({ quality: autoQ, qualityOverride: null });
+    persistFromStore();
+  },
+
+  setFrameRateCap: (frameRateCap) => {
+    set({ frameRateCap });
+    persistFromStore();
+  },
+
+  setParticlesEnabled: (particlesEnabled) => {
+    set({ particlesEnabled });
     persistFromStore();
   },
 

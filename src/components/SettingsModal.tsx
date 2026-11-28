@@ -36,6 +36,7 @@ import {
   WeatherOverlayKey,
 } from '../world/weatherSystem';
 import {
+  FrameRateCap,
   QualityLevel,
   SceneryCycleMinutes,
   SceneryTheme,
@@ -79,6 +80,13 @@ const SCENERY_CYCLE_OPTIONS: Array<{ value: SceneryCycleMinutes; label: string }
   { value: 5, label: '5 min' },
   { value: 10, label: '10 min' },
   { value: 15, label: '15 min' },
+];
+
+const FRAME_RATE_CAP_OPTIONS: Array<{ value: FrameRateCap; label: string; desc: string }> = [
+  { value: 0, label: 'Uncapped', desc: 'Native refresh (Default)' },
+  { value: 30, label: '30 FPS', desc: 'Battery & low-power cap' },
+  { value: 60, label: '60 FPS', desc: 'Standard smooth cap' },
+  { value: 144, label: '144 FPS', desc: 'High-refresh gaming cap' },
 ];
 
 const GPS_DISTANCE_OPTIONS: Array<{ km: number; label: string }> = [
@@ -125,14 +133,16 @@ export function SettingsModal() {
   const autoQualityReason = useAppStore((s) => s.autoQualityReason);
   const setQuality = useAppStore((s) => s.setQuality);
   const setQualityAuto = useAppStore((s) => s.setQualityAuto);
+  const frameRateCap = useAppStore((s) => s.frameRateCap);
+  const setFrameRateCap = useAppStore((s) => s.setFrameRateCap);
+  const particlesEnabled = useAppStore((s) => s.particlesEnabled);
+  const setParticlesEnabled = useAppStore((s) => s.setParticlesEnabled);
   const minimalMode = useAppStore((s) => s.minimalMode);
   const setMinimalMode = useAppStore((s) => s.setMinimalMode);
   const showDiagnostics = useAppStore((s) => s.showDiagnostics);
   const setShowDiagnostics = useAppStore((s) => s.setShowDiagnostics);
   const showHoloCards = useAppStore((s) => s.showHoloCards);
   const setShowHoloCards = useAppStore((s) => s.setShowHoloCards);
-  const showFps = useAppStore((s) => s.showFps);
-  const setShowFps = useAppStore((s) => s.setShowFps);
   const showGraph = useAppStore((s) => s.showGraph);
   const setShowGraph = useAppStore((s) => s.setShowGraph);
   const autoPauseEnabled = useAppStore((s) => s.autoPauseEnabled);
@@ -843,13 +853,17 @@ export function SettingsModal() {
                 <p className="text-xs text-pink-300 font-medium">{uploadError}</p>
               )}
               <p className="text-[11px] text-slate-400 leading-snug">
-                Recorded .FIT GPS coordinates match the route or drawing 1:1 on Strava. In-game 3D corners trace tight Fairmont-style hairpins with up to 30° road banking.
+                {activeGpsRoute?.closedLoop
+                  ? 'Circuit / Loop route: repeats lap-by-lap continuously without clearing your recorded GPS track.'
+                  : activeGpsRoute
+                    ? 'Line route: reaching the end reverses smoothly back over the exact same path without clearing your recorded GPS track.'
+                    : 'Recorded .FIT GPS coordinates match the route or drawing 1:1 on Strava. In-game 3D corners trace tight Fairmont-style hairpins with up to 30° road banking.'}
               </p>
             </div>
           </section>
 
-          {/* Graphics Quality & Adaptive Governor */}
-          <section className="space-y-2.5">
+          {/* Graphics Quality, Frame Rate Limit & Particle Effects */}
+          <section className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-display text-xs font-bold tracking-[0.16em] text-cyan-300 uppercase flex items-center gap-2">
                 <Monitor className="w-4 h-4" />
@@ -895,6 +909,63 @@ export function SettingsModal() {
                   <div className="text-[11px] text-slate-300/80 mt-0.5 leading-tight">{opt.desc}</div>
                 </button>
               ))}
+            </div>
+
+            {/* Frame Rate Cap selector (Uncapped by default, optional 30 / 60 / 144 FPS cap) */}
+            <div className="rounded-lg bg-[#0a0820] border border-cyan-500/25 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-sm font-bold text-white">Frame Rate Cap</div>
+                  <div className="text-xs text-slate-400">
+                    Uncapped by default for native display refresh, or lock to 30, 60, or 144 FPS
+                  </div>
+                </div>
+                <span className="text-[11px] font-display font-bold text-cyan-300 uppercase">
+                  {frameRateCap === 0 ? 'Uncapped' : `${frameRateCap} FPS`}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {FRAME_RATE_CAP_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setFrameRateCap(opt.value)}
+                    data-testid={`fps-cap-btn-${opt.value === 0 ? 'uncapped' : opt.value}`}
+                    className={`min-h-[48px] px-3 py-2 rounded-md border text-left transition-colors ${
+                      frameRateCap === opt.value
+                        ? 'bg-cyan-500/25 border-cyan-400 text-white'
+                        : 'bg-[#070516] border-slate-700/80 text-slate-300 hover:border-cyan-400/50'
+                    }`}
+                  >
+                    <div className="font-display text-xs font-bold">{opt.label}</div>
+                    <div className="text-[10px] text-slate-400 leading-tight mt-0.5">{opt.desc}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Speed Lines & Particle Effects toggle directly below Graphics options */}
+            <div className="flex items-center justify-between p-3.5 rounded-lg bg-[#0a0820] border border-cyan-500/25">
+              <div>
+                <div className="text-sm font-bold text-white">Speed Lines &amp; Particle Effects (Zone 3+)</div>
+                <div className="text-xs text-slate-400">
+                  Neon speed streaks and particles rushing toward the rider from Zone 3 and above
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={particlesEnabled}
+                onClick={() => setParticlesEnabled(!particlesEnabled)}
+                className={`min-h-[44px] min-w-[78px] px-3 rounded-md font-display text-xs font-bold border ${
+                  particlesEnabled
+                    ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                    : 'bg-[#070516] border-slate-600 text-slate-400'
+                }`}
+                data-testid="toggle-particles"
+              >
+                {particlesEnabled ? 'ON' : 'OFF'}
+              </button>
             </div>
           </section>
 
@@ -994,32 +1065,9 @@ export function SettingsModal() {
 
             <div className="flex items-center justify-between p-3.5 rounded-lg bg-[#0a0820] border border-cyan-500/25">
               <div>
-                <div className="text-sm font-bold text-white">Show FPS Counter</div>
-                <div className="text-xs text-slate-400">
-                  Displays real-time frame rate inside the 3D viewport corner
-                </div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={showFps}
-                onClick={() => setShowFps(!showFps)}
-                className={`min-h-[44px] min-w-[78px] px-3 rounded-md font-display text-xs font-bold border ${
-                  showFps
-                    ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
-                    : 'bg-[#070516] border-slate-600 text-slate-400'
-                }`}
-                data-testid="toggle-fps"
-              >
-                {showFps ? 'ON' : 'OFF'}
-              </button>
-            </div>
-
-            <div className="flex items-center justify-between p-3.5 rounded-lg bg-[#0a0820] border border-cyan-500/25">
-              <div>
                 <div className="text-sm font-bold text-white">Performance Diagnostics Overlay</div>
                 <div className="text-xs text-slate-400">
-                  Shows frame time, long-task count, max sample gap, and step-to-ERG write latency
+                  Shows live FPS, frame time, long-task count, max sample gap, and step-to-ERG write latency
                 </div>
               </div>
               <button

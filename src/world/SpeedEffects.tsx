@@ -8,6 +8,7 @@ import { computeSpeedStreakParams, WorldRuntimeState } from './roadMath';
 interface SpeedEffectsProps {
   runtimeRef: React.MutableRefObject<WorldRuntimeState>;
   quality: QualityLevel;
+  enabled?: boolean;
 }
 
 const MAX_STREAKS = 84;
@@ -19,7 +20,7 @@ const _color = new THREE.Color();
  * Completely hidden in Zone 1 & Zone 2; active in Zone 3+ and accelerates noticeably in higher zones.
  * Compacts only frustum-visible streaks into InstancedMesh.count so off-screen streaks incur zero GPU draw.
  */
-export function SpeedEffects({ runtimeRef, quality }: SpeedEffectsProps) {
+export function SpeedEffects({ runtimeRef, quality, enabled = true }: SpeedEffectsProps) {
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const matRef = useRef<THREE.MeshBasicMaterial>(null);
   const travelAccumRef = useRef(0);
@@ -60,7 +61,7 @@ export function SpeedEffects({ runtimeRef, quality }: SpeedEffectsProps) {
       MAX_STREAKS
     );
 
-    if (!params.visible) {
+    if (!enabled || !params.visible) {
       meshRef.current.visible = false;
       meshRef.current.count = 0;
       return;

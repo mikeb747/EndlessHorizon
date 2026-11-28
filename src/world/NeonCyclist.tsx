@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { solveTwoBoneLegIK } from './cadenceMatcher';
-import { WorldRuntimeState } from './roadMath';
+import { computeRoadBankLift, WorldRuntimeState } from './roadMath';
 
 const BB_Y = 0.38;
 const BB_Z = 0.06;
@@ -111,8 +111,9 @@ export function NeonCyclist({ runtimeRef, zoneHex }: NeonCyclistProps) {
     _targetColor.set(zoneHex);
     _zoneColor.lerp(_targetColor, 1 - Math.exp(-3.5 * dt));
 
-    // Align cyclist + contact rings flush with climbing road pitch AND 30° banked corner deck
+    // Align cyclist + contact rings flush with climbing road pitch AND lifted 30° banked corner deck
     if (slopeGroupRef.current) {
+      slopeGroupRef.current.position.y = computeRoadBankLift(rt.currentBankAngle);
       slopeGroupRef.current.rotation.x = rt.pitchAngle;
       slopeGroupRef.current.rotation.z = rt.currentBankAngle;
     }
