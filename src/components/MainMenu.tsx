@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
-import { Bluetooth, BookOpen, Download, History, Mountain, Play, RotateCcw, Route, Settings, SlidersHorizontal, Trash2, Volume2, VolumeX, Zap } from 'lucide-react';
+import { Bluetooth, BookOpen, Calendar, Download, Folder, History, Mountain, Play, RotateCcw, Route, Settings, SlidersHorizontal, Trash2, Volume2, VolumeX, Zap } from 'lucide-react';
+import { formatLastRiddenLabel } from '../core/workoutLibrary';
 import { formatClock } from '../core/zones';
 import { SceneryTheme, useAppStore } from '../store/useAppStore';
 import { getBrowserCompatibility } from '../utils/browserCheck';
@@ -16,6 +17,7 @@ const THEME_OPTIONS: Array<{ id: SceneryTheme; label: string }> = [
 
 export function MainMenu() {
   const activeWorkout = useAppStore((s) => s.activeWorkout);
+  const workoutLastRidden = useAppStore((s) => s.workoutLastRidden);
   const ftp = useAppStore((s) => s.ftp);
   const sceneryTheme = useAppStore((s) => s.sceneryTheme);
   const sceneryCycleMinutes = useAppStore((s) => s.sceneryCycleMinutes);
@@ -237,6 +239,23 @@ export function MainMenu() {
                 by {activeWorkout.author}
                 {activeWorkout.tags.length > 0 ? ` · ${activeWorkout.tags.join(' · ')}` : ''}
               </p>
+              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
+                {activeWorkout.folderPath && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 font-display font-bold">
+                    <Folder className="w-3 h-3" />
+                    {activeWorkout.folderPath}
+                  </span>
+                )}
+                <span
+                  className={`inline-flex items-center gap-1 font-semibold tabular-nums ${
+                    workoutLastRidden[activeWorkout.id] ? 'text-emerald-300' : 'text-slate-400'
+                  }`}
+                  data-testid="menu-workout-last-ridden"
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                  {formatLastRiddenLabel(workoutLastRidden[activeWorkout.id])}
+                </span>
+              </div>
 
               <div className="mt-3">
                 <MiniProfileChart workout={activeWorkout} ftp={ftp} height={86} />

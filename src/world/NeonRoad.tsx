@@ -10,7 +10,9 @@ import {
   WorldRuntimeState,
 } from './roadMath';
 import {
+  createRoadBankUniformArray,
   createRoadProfileUniformArray,
+  packRoadBankUniforms,
   packRoadProfileUniforms,
   ROAD_PROFILE_COUNT,
   ROAD_SEGMENT_LINEAR_T,
@@ -166,6 +168,7 @@ const ROAD_VERTEX_SHADER = `
   attribute float aSegIndex;
   attribute float aRibbonWeight;
   uniform vec4 uRoadProfile[${ROAD_PROFILE_COUNT}];
+  uniform float uRoadBank[${ROAD_PROFILE_COUNT}];
 
   varying vec2 vUv;
   varying float vWeight;
@@ -176,14 +179,20 @@ const ROAD_VERTEX_SHADER = `
   void main() {
     int idx = int(aSegIndex + 0.5);
     vec4 prof = uRoadProfile[idx];
+    float bank = uRoadBank[idx];
+    float cb = cos(bank);
+    float sb = sin(bank);
 
+    // Rotate local road cross-section (lateral X, yLift Y) by exact bank angle (up to ±30°)
     vec3 displaced = position;
-    displaced.x += prof.x;
-    displaced.y += prof.y;
+    float bankedX = position.x * cb - position.y * sb;
+    float bankedY = position.x * sb + position.y * cb;
+    displaced.x = bankedX + prof.x;
+    displaced.y = bankedY + prof.y;
 
     vUv = uv;
     vWeight = aRibbonWeight;
-    vNormalDir = normalize(vec3(0.0, 1.0, prof.w));
+    vNormalDir = normalize(vec3(-sb, cb, prof.w));
 
     vec4 worldPos = modelMatrix * vec4(displaced, 1.0);
     vWorldPos = worldPos.xyz;
@@ -198,6 +207,7 @@ const DECK_FRAGMENT_SHADER = `
   uniform float uScrollOffset;
   uniform float uRepeatY;
   uniform float uWetness;
+  uniform float uPalmSunsetMode;
   uniform vec3 uZoneColor;
 
   varying vec2 vUv;
@@ -219,10 +229,47 @@ const DECK_FRAGMENT_SHADER = `
     float edgeProx = smoothstep(0.32, 0.5, abs(vUv.x - 0.5));
     vec3 edgeBounce = uZoneColor * edgeProx * (0.14 + fresnel * 0.22);
 
-    // Subtle cool sky reflection across glossy center lane
-    vec3 skySheen = vec3(0.16, 0.12, 0.30) * fresnel * 0.45;
+    // Subtle cool sky reflection across glossy center lane (+ wet-rain storm flash)
+    vec3 skySheen = vec3(0.16, 0.14, 0.34) * fresnel * (0.45 + uWetness * 0.35);
 
     vec3 col = baseCol + edgeBounce + skySheen;
+
+    if (uPalmSunsetMode > 0.5) {
+      // Palm Grove wet mirror-reflective highway matching the tropical sunset boulevard
+      float dx = abs(vUv.x - 0.5); // 0 at road center, 0.5 at outer edge
+      float yCoord = vUv.y * uRepeatY + uScrollOffset;
+
+      // Rain-slicked puddle specular ripples scrolling smoothly down the dark asphalt
+      float ripple1 = sin(yCoord * 28.0 + sin(vUv.x * 23.0) * 2.6) * 0.5 + 0.5;
+      float ripple2 = sin(yCoord * 64.0 - vUv.x * 37.0) * 0.5 + 0.5;
+      float puddleMask = smoothstep(0.22, 0.88, ripple1 * 0.62 + ripple2 * 0.38);
+      float wetGlint = pow(puddleMask, 1.8);
+
+      // Rich dark glossy midnight-indigo wet asphalt base (preserves strong dark contrast against neon lines)
+      vec3 wetBase = vec3(0.022, 0.012, 0.058) + baseCol * 0.18;
+
+      // Focused golden-coral-to-magenta sunset reflection corridor streaking down center puddles
+      float sunCorridor = exp(-dx * dx * 48.0);
+      float magentaCorridor = exp(-dx * dx * 10.5);
+      float farBoost = 0.45 + 0.72 * smoothstep(0.08, 0.88, vUv.y);
+      vec3 goldReflect = vec3(1.0, 0.74, 0.30) * sunCorridor * (0.20 + 0.62 * wetGlint) * farBoost;
+      vec3 pinkReflect = vec3(0.92, 0.14, 0.62) * magentaCorridor * (0.14 + 0.46 * puddleMask) * (0.65 + 0.35 * fresnel);
+      vec3 cyanOuterSheen = vec3(0.06, 0.18, 0.44) * smoothstep(0.24, 0.5, dx) * puddleMask * 0.28;
+
+      // Crisp razor-sharp glowing hot-pink/magenta longitudinal neon highway lane stripes
+      float stripeCenter = smoothstep(0.0055, 0.0012, abs(dx - 0.024));
+      float stripeInner  = smoothstep(0.0062, 0.0015, abs(dx - 0.162));
+      float stripeOuter  = smoothstep(0.0068, 0.0016, abs(dx - 0.332));
+      float stripeHalo =
+        exp(-pow((dx - 0.024) / 0.014, 2.0)) * 0.48 +
+        exp(-pow((dx - 0.162) / 0.015, 2.0)) * 0.44 +
+        exp(-pow((dx - 0.332) / 0.016, 2.0)) * 0.40;
+      float stripeCore = clamp(stripeCenter + stripeInner + stripeOuter, 0.0, 1.0);
+      vec3 neonLines = vec3(1.0, 0.14, 0.72) * (stripeHalo * 0.58) + vec3(1.0, 0.62, 0.92) * (stripeCore * 0.88);
+
+      col = wetBase + goldReflect + pinkReflect + cyanOuterSheen + neonLines + edgeBounce * 0.55;
+    }
+
     gl_FragColor = vec4(col, 1.0);
     #include <fog_fragment>
   }
@@ -299,8 +346,9 @@ export function NeonRoad({ runtimeRef, zoneHex, sceneryTheme, quality }: NeonRoa
     [gl]
   );
 
-  // Preallocated shared road profile uniform array (mutated in-place, zero allocations per frame)
+  // Preallocated shared road profile & 30° banking uniform arrays (mutated in-place, zero allocations per frame)
   const profileUniforms = useMemo(() => createRoadProfileUniformArray(), []);
+  const bankUniforms = useMemo(() => createRoadBankUniformArray(), []);
 
   // Static GPU geometries allocated once at mount (ZERO per-frame vertex uploads!)
   const geometries = useMemo(() => {
@@ -363,10 +411,12 @@ export function NeonRoad({ runtimeRef, zoneHex, sceneryTheme, quality }: NeonRoa
         THREE.UniformsLib.fog,
         {
           uRoadProfile: { value: profileUniforms },
+          uRoadBank: { value: bankUniforms },
           uRoadMap: { value: roadTexture },
           uScrollOffset: { value: 0 },
           uRepeatY: { value: ROAD_REPEAT_Y },
           uWetness: { value: 0.75 },
+          uPalmSunsetMode: { value: 0 },
           uZoneColor: { value: new THREE.Color('#00e5ff') },
         },
       ]),
@@ -384,6 +434,7 @@ export function NeonRoad({ runtimeRef, zoneHex, sceneryTheme, quality }: NeonRoa
         THREE.UniformsLib.fog,
         {
           uRoadProfile: { value: profileUniforms },
+          uRoadBank: { value: bankUniforms },
           uZoneColor: { value: new THREE.Color('#00e5ff') },
           uGlowMult: { value: 2.1 },
           uFlash: { value: 0 },
@@ -406,6 +457,7 @@ export function NeonRoad({ runtimeRef, zoneHex, sceneryTheme, quality }: NeonRoa
         THREE.UniformsLib.fog,
         {
           uRoadProfile: { value: profileUniforms },
+          uRoadBank: { value: bankUniforms },
           uZoneColor: { value: new THREE.Color('#00e5ff') },
           uFlash: { value: 0 },
         },
@@ -426,6 +478,7 @@ export function NeonRoad({ runtimeRef, zoneHex, sceneryTheme, quality }: NeonRoa
         THREE.UniformsLib.fog,
         {
           uRoadProfile: { value: profileUniforms },
+          uRoadBank: { value: bankUniforms },
           uCenterColor: { value: new THREE.Color('#ff2a9d') },
           uOpacity: { value: 0.28 },
           uScrollOffset: { value: 0 },
@@ -435,14 +488,19 @@ export function NeonRoad({ runtimeRef, zoneHex, sceneryTheme, quality }: NeonRoa
       fragmentShader: CENTER_GLOW_FRAGMENT_SHADER,
     });
 
-    // Ensure all 4 materials reference the exact same live profileUniforms array
+    // Ensure all 4 materials reference the exact same live profileUniforms & bankUniforms arrays
     deck.uniforms.uRoadProfile.value = profileUniforms;
     edgeCore.uniforms.uRoadProfile.value = profileUniforms;
     edgeHalo.uniforms.uRoadProfile.value = profileUniforms;
     centerGlow.uniforms.uRoadProfile.value = profileUniforms;
 
+    deck.uniforms.uRoadBank.value = bankUniforms;
+    edgeCore.uniforms.uRoadBank.value = bankUniforms;
+    edgeHalo.uniforms.uRoadBank.value = bankUniforms;
+    centerGlow.uniforms.uRoadBank.value = bankUniforms;
+
     return { deck, edgeCore, edgeHalo, centerGlow };
-  }, [profileUniforms, roadTexture]);
+  }, [profileUniforms, bankUniforms, roadTexture]);
 
   useEffect(() => {
     materials.deck.uniforms.uWetness.value = quality === 'low' ? 0.28 : 0.78;
@@ -474,9 +532,14 @@ export function NeonRoad({ runtimeRef, zoneHex, sceneryTheme, quality }: NeonRoa
     // Update GPU scroll uniform (no texture mutation, no CPU vertex loop!)
     const scrollOffset = computeForwardScrollOffset(rt.distance, ROAD_REPEAT_Y, ROAD_Z_SPAN);
 
-    // Pack the 57 road centerline/elevation samples into the shared GPU uniform array once per frame
+    // Pack the 57 road centerline/elevation + 30° banking samples into GPU uniforms once per frame
     packRoadProfileUniforms(rt, profileUniforms);
+    packRoadBankUniforms(rt, bankUniforms);
 
+    const baseWetness = quality === 'low' ? 0.28 : 0.78;
+    materials.deck.uniforms.uWetness.value =
+      baseWetness + rt.weather.current.wetnessBoost + rt.weather.current.lightningFlash * 0.45;
+    materials.deck.uniforms.uPalmSunsetMode.value = sceneryTheme === 'palm-grove' ? 1.0 : 0.0;
     materials.deck.uniforms.uScrollOffset.value = scrollOffset;
     (materials.deck.uniforms.uZoneColor.value as THREE.Color).copy(_currentColor);
 
@@ -489,10 +552,13 @@ export function NeonRoad({ runtimeRef, zoneHex, sceneryTheme, quality }: NeonRoa
     _centerColor.set(
       sceneryTheme === 'cloud-horizon' || sceneryTheme === 'causeway-embankment'
         ? '#00d8ff'
-        : '#ff2a9d'
+        : sceneryTheme === 'palm-grove'
+          ? '#ff44b8'
+          : '#ff2a9d'
     );
     (materials.centerGlow.uniforms.uCenterColor.value as THREE.Color).copy(_centerColor);
-    materials.centerGlow.uniforms.uOpacity.value = 0.26 + rt.pedalPulse * 0.16;
+    materials.centerGlow.uniforms.uOpacity.value =
+      (sceneryTheme === 'palm-grove' ? 0.34 : 0.26) + rt.pedalPulse * 0.16;
     materials.centerGlow.uniforms.uScrollOffset.value = scrollOffset;
   });
 

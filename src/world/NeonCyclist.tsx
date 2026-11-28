@@ -111,19 +111,20 @@ export function NeonCyclist({ runtimeRef, zoneHex }: NeonCyclistProps) {
     _targetColor.set(zoneHex);
     _zoneColor.lerp(_targetColor, 1 - Math.exp(-3.5 * dt));
 
-    // Align cyclist + contact rings flush with climbing road pitch (0%..20% grade)
+    // Align cyclist + contact rings flush with climbing road pitch AND 30° banked corner deck
     if (slopeGroupRef.current) {
       slopeGroupRef.current.rotation.x = rt.pitchAngle;
+      slopeGroupRef.current.rotation.z = rt.currentBankAngle;
     }
 
-    // Lean bike into corners + subtle high-power pedaling sway gated by live pedalling RPM
+    // Rider body leans further INTO corners relative to the banked deck + subtle pedaling sway
     const activePedalScale = Math.min(1, rt.modelCadenceRpm / 45);
     if (bikeGroupRef.current) {
       const pedalRock =
         Math.sin(rt.cadenceRad) * (0.015 + rt.intensityNorm * 0.032) * activePedalScale;
-      bikeGroupRef.current.rotation.z = rt.leanAngle + pedalRock;
+      bikeGroupRef.current.rotation.z = rt.leanAngle * 0.65 + pedalRock;
       bikeGroupRef.current.position.y =
-        0.02 + Math.abs(Math.sin(rt.cadenceRad)) * 0.012 * activePedalScale;
+        0.095 + Math.abs(Math.sin(rt.cadenceRad)) * 0.012 * activePedalScale;
     }
 
     // Spin wheels and crankset proportionally to speed & exact Bluetooth cadence RPM
@@ -211,20 +212,38 @@ export function NeonCyclist({ runtimeRef, zoneHex }: NeonCyclistProps) {
 
   return (
     <group ref={slopeGroupRef} position={[0, 0, 0]}>
-      {/* Grounded soft contact shadow under the bike */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.025, 0]}>
-        <circleGeometry args={[1.05, 24]} />
-        <meshBasicMaterial color="#02010a" transparent opacity={0.62} depthWrite={false} />
+      {/* Grounded soft contact shadow under the bike (polygonOffset prevents road deck clipping) */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.06, 0]} renderOrder={1}>
+        <circleGeometry args={[0.98, 28]} />
+        <meshBasicMaterial
+          color="#02010a"
+          transparent
+          opacity={0.62}
+          depthWrite={false}
+          polygonOffset
+          polygonOffsetFactor={-6}
+          polygonOffsetUnits={-6}
+        />
       </mesh>
 
       {/* Glowing circuit-pattern ring pulsing with pedal strokes */}
-      <mesh ref={pulseRingRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.038, 0]}>
-        <planeGeometry args={[2.5, 2.5]} />
+      <mesh
+        ref={pulseRingRef}
+        rotation={[-Math.PI / 2, 0, 0]}
+        position={[0, 0.078, 0]}
+        renderOrder={2}
+      >
+        <planeGeometry args={[2.15, 2.15]} />
         <meshBasicMaterial
           map={circuitTex}
           transparent
-          opacity={0.82}
+          opacity={0.86}
           depthWrite={false}
+          fog={false}
+          toneMapped={false}
+          polygonOffset
+          polygonOffsetFactor={-8}
+          polygonOffsetUnits={-8}
           blending={THREE.AdditiveBlending}
         />
       </mesh>
@@ -233,7 +252,8 @@ export function NeonCyclist({ runtimeRef, zoneHex }: NeonCyclistProps) {
       <mesh
         ref={burstRingRef}
         rotation={[-Math.PI / 2, 0, 0]}
-        position={[0, 0.048, 0]}
+        position={[0, 0.092, 0]}
+        renderOrder={3}
         visible={false}
       >
         <ringGeometry args={[0.92, 1.12, 36]} />
@@ -243,6 +263,9 @@ export function NeonCyclist({ runtimeRef, zoneHex }: NeonCyclistProps) {
           transparent
           opacity={0}
           depthWrite={false}
+          depthTest={false}
+          fog={false}
+          toneMapped={false}
           blending={THREE.AdditiveBlending}
           side={THREE.DoubleSide}
         />

@@ -7,7 +7,14 @@ import {
   DEFAULT_AUDIO_RIDE_VOLUME,
 } from '../audio/synthwaveMath';
 import { evaluateAutoPause } from '../core/autoPause';
-import { BUILT_IN_WORKOUTS, FREE_RIDE_SESSION_WORKOUT } from '../core/builtInWorkouts';
+import { FREE_RIDE_SESSION_WORKOUT } from '../core/builtInWorkouts';
+import { DEFAULT_LIBRARY_WORKOUTS } from '../core/repoWorkouts';
+import {
+  deriveWorkoutMetaFromRelativePath,
+  mergeLastRiddenFromSavedRides,
+  normalizeFolderPath,
+  resolveInitialActiveWorkout,
+} from '../core/workoutLibrary';
 import {
   clampFreeRideCenterWatts,
   computeFreeRideTargetWatts,
@@ -20,7 +27,7 @@ import {
   calculateCaloriesFromKj,
 } from '../core/workoutEngine';
 import { COGGAN_ZONES, getEffectiveFtp, PowerZoneInfo, ZoneNumber } from '../core/zones';
-import { ParsedWorkout } from '../core/zwoParser';
+import { ParsedWorkout, parseZwoWorkout } from '../core/zwoParser';
 import { DeviceManager } from '../devices/deviceManager';
 import {
   CadenceSource,
@@ -34,6 +41,7 @@ import {
   buildActiveGpsRoute,
   CompiledGpsRoute,
   GpsRoutePresetId,
+  isValidGpsRoutePresetId,
 } from '../recording/gpsRoutes';
 import type { NormalizedPoint } from '../recording/lineArtTracer';
 import { finalizeRecoveryToSavedRide, RideRecorder } from '../recording/rideRecorder';
@@ -64,6 +72,13 @@ import {
   graphicsGovernor,
 } from '../world/graphicsGovernor';
 import { getZoneGradient } from '../world/roadMath';
+import {
+  DEFAULT_WEATHER_OVERLAYS,
+  hasAnyWeatherOverlay,
+  WeatherMode,
+  WeatherOverlayKey,
+  WeatherOverlays,
+} from '../world/weatherSystem';
 
 export type AppScreen = 'menu' | 'library' | 'ride';
 export type ModalType = 'devices' | 'settings' | 'summary' | 'rides' | null;
@@ -92,6 +107,8 @@ interface PersistedSettings {
   ftp: number;
   sceneryTheme: SceneryTheme;
   sceneryCycleMinutes: SceneryCycleMinutes;
+  weatherMode: WeatherMode;
+  weatherOverlays: WeatherOverlays;
   gpsRoutePreset: GpsRoutePresetId;
   gpsRouteTargetKm: number;
   customGpsRouteName: string;
@@ -113,9 +130,20 @@ interface PersistedSettings {
   audioMenuVolume: number;
   audioRideVolume: number;
   musicFollowMode: MusicFollowMode;
+  lastStartedWorkoutId: string | null;
+  workoutLastRidden: Record<string, number>;
+  customFolders: string[];
+}
+
+interface StoredCustomWorkout {
+  id: string;
+  folderPath: string;
+  fallbackName: string;
+  xml: string;
 }
 
 const STORAGE_KEY = 'neonvelo_settings_v1';
+const CUSTOM_WORKOUTS_STORAGE_KEY = 'neonvelo_custom_workouts_v1';
 const initialAutoQuality = detectRecommendedQuality();
 
 function loadPersistedSettings(): PersistedSettings {
@@ -123,6 +151,8 @@ function loadPersistedSettings(): PersistedSettings {
     ftp: 250,
     sceneryTheme: 'neon-city',
     sceneryCycleMinutes: 0,
+    weatherMode: 'cycle',
+    weatherOverlays: { ...DEFAULT_WEATHER_OVERLAYS },
     gpsRoutePreset: 'bike-line-art',
     gpsRouteTargetKm: 15,
     customGpsRouteName: '',
@@ -144,6 +174,9 @@ function loadPersistedSettings(): PersistedSettings {
     audioMenuVolume: DEFAULT_AUDIO_MENU_VOLUME,
     audioRideVolume: DEFAULT_AUDIO_RIDE_VOLUME,
     musicFollowMode: 'target',
+    lastStartedWorkoutId: null,
+    workoutLastRidden: {},
+    customFolders: [],
   };
 
   if (typeof window === 'undefined') return defaults;
@@ -170,12 +203,25 @@ function loadPersistedSettings(): PersistedSettings {
         parsed.sceneryCycleMinutes === 15
           ? parsed.sceneryCycleMinutes
           : defaults.sceneryCycleMinutes,
-      gpsRoutePreset:
-        parsed.gpsRoutePreset === 'urashima-loop' ||
-        parsed.gpsRoutePreset === 'bike-line-art' ||
-        parsed.gpsRoutePreset === 'custom-drawing'
-          ? parsed.gpsRoutePreset
-          : defaults.gpsRoutePreset,
+      weatherMode:
+        parsed.weatherMode === 'cycle' ||
+        parsed.weatherMode === 'clear' ||
+        parsed.weatherMode === 'fog' ||
+        parsed.weatherMode === 'rain' ||
+        parsed.weatherMode === 'storm' ||
+        parsed.weatherMode === 'custom'
+          ? parsed.weatherMode
+          : defaults.weatherMode,
+      weatherOverlays: {
+        fog: Boolean(parsed.weatherOverlays?.fog),
+        rain: Boolean(parsed.weatherOverlays?.rain),
+        wind: Boolean(parsed.weatherOverlays?.wind),
+        lightning: Boolean(parsed.weatherOverlays?.lightning),
+        stormClouds: Boolean(parsed.weatherOverlays?.stormClouds),
+      },
+      gpsRoutePreset: isValidGpsRoutePresetId(parsed.gpsRoutePreset)
+        ? parsed.gpsRoutePreset
+        : defaults.gpsRoutePreset,
       gpsRouteTargetKm:
         typeof parsed.gpsRouteTargetKm === 'number' &&
         Number.isFinite(parsed.gpsRouteTargetKm) &&
@@ -250,6 +296,33 @@ function loadPersistedSettings(): PersistedSettings {
         parsed.musicFollowMode === 'target' || parsed.musicFollowMode === 'actual'
           ? parsed.musicFollowMode
           : defaults.musicFollowMode,
+      lastStartedWorkoutId:
+        typeof parsed.lastStartedWorkoutId === 'string' && parsed.lastStartedWorkoutId.trim()
+          ? parsed.lastStartedWorkoutId.trim()
+          : null,
+      workoutLastRidden:
+        parsed.workoutLastRidden && typeof parsed.workoutLastRidden === 'object'
+          ? Object.fromEntries(
+              Object.entries(parsed.workoutLastRidden as Record<string, unknown>).filter(
+                (entry): entry is [string, number] =>
+                  typeof entry[0] === 'string' &&
+                  entry[0].length > 0 &&
+                  typeof entry[1] === 'number' &&
+                  Number.isFinite(entry[1]) &&
+                  entry[1] > 0
+              )
+            )
+          : defaults.workoutLastRidden,
+      customFolders: Array.isArray(parsed.customFolders)
+        ? Array.from(
+            new Set(
+              parsed.customFolders
+                .filter((f): f is string => typeof f === 'string')
+                .map((f) => normalizeFolderPath(f))
+                .filter(Boolean)
+            )
+          )
+        : defaults.customFolders,
     };
   } catch {
     return defaults;
@@ -260,6 +333,52 @@ function savePersistedSettings(settings: PersistedSettings): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function loadCustomWorkouts(): ParsedWorkout[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_WORKOUTS_STORAGE_KEY);
+    if (!raw) return [];
+    const items = JSON.parse(raw) as unknown;
+    if (!Array.isArray(items)) return [];
+    const parsed: ParsedWorkout[] = [];
+    for (const item of items as Partial<StoredCustomWorkout>[]) {
+      if (!item || typeof item.id !== 'string' || typeof item.xml !== 'string') continue;
+      try {
+        const w = parseZwoWorkout(item.xml, item.id, {
+          folderPath: typeof item.folderPath === 'string' ? item.folderPath : '',
+          fallbackName: typeof item.fallbackName === 'string' ? item.fallbackName : undefined,
+          isCustom: true,
+        });
+        if (w.timeline.length > 0 && w.totalDuration > 0) {
+          parsed.push(w);
+        }
+      } catch {
+        // Ignore corrupted entry
+      }
+    }
+    return parsed;
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomWorkouts(workouts: readonly ParsedWorkout[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const custom: StoredCustomWorkout[] = workouts
+      .filter((w) => w.isCustom)
+      .map((w) => ({
+        id: w.id,
+        folderPath: normalizeFolderPath(w.folderPath),
+        fallbackName: w.name,
+        xml: w.rawXml,
+      }));
+    window.localStorage.setItem(CUSTOM_WORKOUTS_STORAGE_KEY, JSON.stringify(custom));
   } catch {
     // Ignore storage quota errors
   }
@@ -276,6 +395,8 @@ export interface AppState {
   intensityOffsetPct: number;
   sceneryTheme: SceneryTheme;
   sceneryCycleMinutes: SceneryCycleMinutes;
+  weatherMode: WeatherMode;
+  weatherOverlays: WeatherOverlays;
   gpsRoutePreset: GpsRoutePresetId;
   gpsRouteTargetKm: number;
   customGpsRouteName: string;
@@ -320,6 +441,9 @@ export interface AppState {
 
   // Workout catalog & active workout
   workouts: ParsedWorkout[];
+  customFolders: string[];
+  lastStartedWorkoutId: string | null;
+  workoutLastRidden: Record<string, number>;
   activeWorkout: ParsedWorkout;
   runState: WorkoutRunState;
   elapsedSec: number;
@@ -368,6 +492,13 @@ export interface AppState {
   setLeftDrawerOpen: (open: boolean) => void;
 
   selectWorkout: (workoutId: string, openRide?: boolean) => void;
+  importWorkoutFiles: (
+    files: Array<{ relativePath: string; xml: string }>,
+    targetFolderPath?: string
+  ) => { importedCount: number; skippedCount: number; firstImportedId: string | null };
+  createWorkoutFolder: (folderPath: string) => void;
+  deleteCustomWorkout: (workoutId: string) => void;
+  deleteCustomFolder: (folderPath: string) => void;
   startFreeRide: (initialZone?: ZoneNumber, autoStart?: boolean) => void;
   setFreeRideZone: (zone: ZoneNumber) => void;
   adjustFreeRideWatts: (deltaWatts: number) => void;
@@ -389,6 +520,9 @@ export interface AppState {
   resetIntensityOffset: () => void;
   setSceneryTheme: (theme: SceneryTheme) => void;
   setSceneryCycleMinutes: (minutes: SceneryCycleMinutes) => void;
+  setWeatherMode: (mode: WeatherMode) => void;
+  toggleWeatherOverlay: (key: WeatherOverlayKey) => void;
+  setWeatherClear: () => void;
   cycleNextScenery: () => void;
   setGpsRoutePreset: (preset: GpsRoutePresetId) => void;
   setGpsRouteTargetKm: (km: number) => void;
@@ -433,7 +567,12 @@ export interface AppState {
 }
 
 const initialSettings = loadPersistedSettings();
-const initialWorkout = BUILT_IN_WORKOUTS[0];
+const initialCustomWorkouts = loadCustomWorkouts();
+const initialWorkouts: ParsedWorkout[] = [...DEFAULT_LIBRARY_WORKOUTS, ...initialCustomWorkouts];
+const initialWorkout = resolveInitialActiveWorkout(
+  initialWorkouts,
+  initialSettings.lastStartedWorkoutId
+);
 
 const rideRecorder = new RideRecorder();
 let deviceManager: DeviceManager | null = null;
@@ -603,12 +742,20 @@ function finalizeAndPersistCurrentRide(endTimeMs = Date.now()): SavedRide | null
   const sessionId = rideRecorder.getSessionId();
   const completed = rideRecorder.finalize(endTimeMs);
   if (!completed) return null;
-  const existing = useAppStore.getState().savedRides.filter((r) => r.id !== completed.id);
+  const s = useAppStore.getState();
+  const existing = s.savedRides.filter((r) => r.id !== completed.id);
+  const nextLastRidden = mergeLastRiddenFromSavedRides(
+    s.workoutLastRidden,
+    [completed],
+    s.workouts
+  );
   useAppStore.setState({
     lastCompletedRide: completed,
     savedRides: [completed, ...existing],
     unfinishedRide: null,
+    workoutLastRidden: nextLastRidden,
   });
+  persistFromStore();
   void saveCompletedRide(completed);
   void clearActiveRideCheckpoint(sessionId || undefined);
   return completed;
@@ -912,6 +1059,8 @@ function persistFromStore(): void {
     ftp: s.ftp,
     sceneryTheme: s.sceneryTheme,
     sceneryCycleMinutes: s.sceneryCycleMinutes,
+    weatherMode: s.weatherMode,
+    weatherOverlays: s.weatherOverlays,
     gpsRoutePreset: s.gpsRoutePreset,
     gpsRouteTargetKm: s.gpsRouteTargetKm,
     customGpsRouteName: s.customGpsRouteName,
@@ -933,6 +1082,9 @@ function persistFromStore(): void {
     audioMenuVolume: s.audioMenuVolume,
     audioRideVolume: s.audioRideVolume,
     musicFollowMode: s.musicFollowMode,
+    lastStartedWorkoutId: s.lastStartedWorkoutId,
+    workoutLastRidden: s.workoutLastRidden,
+    customFolders: s.customFolders,
   });
 }
 
@@ -945,6 +1097,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   intensityOffsetPct: 0,
   sceneryTheme: initialSettings.sceneryTheme,
   sceneryCycleMinutes: initialSettings.sceneryCycleMinutes,
+  weatherMode: initialSettings.weatherMode,
+  weatherOverlays: initialSettings.weatherOverlays,
   gpsRoutePreset: initialSettings.gpsRoutePreset,
   gpsRouteTargetKm: initialSettings.gpsRouteTargetKm,
   customGpsRouteName: initialSettings.customGpsRouteName,
@@ -984,7 +1138,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   autoPaused: false,
   zeroPedalSec: 0,
 
-  workouts: BUILT_IN_WORKOUTS,
+  workouts: initialWorkouts,
+  customFolders: initialSettings.customFolders,
+  lastStartedWorkoutId: initialSettings.lastStartedWorkoutId,
+  workoutLastRidden: initialSettings.workoutLastRidden,
   activeWorkout: initialWorkout,
   runState: 'idle',
   elapsedSec: 0,
@@ -1165,6 +1322,120 @@ export const useAppStore = create<AppState>((set, get) => ({
       intervalPulseCount: 0,
       screen: openRide ? 'ride' : state.screen,
     });
+  },
+
+  importWorkoutFiles: (files, targetFolderPath = '') => {
+    const state = get();
+    const baseFolder = normalizeFolderPath(targetFolderPath);
+    const byId = new Map<string, ParsedWorkout>(state.workouts.map((w) => [w.id, w]));
+    const nextFolders = new Set<string>(state.customFolders);
+
+    let importedCount = 0;
+    let skippedCount = 0;
+    let firstImportedId: string | null = null;
+
+    for (const file of files) {
+      if (!file.xml || !file.xml.trim()) {
+        skippedCount += 1;
+        continue;
+      }
+      const meta = deriveWorkoutMetaFromRelativePath(file.relativePath, 'custom');
+      const combinedFolder = normalizeFolderPath(
+        baseFolder && meta.folderPath
+          ? `${baseFolder}/${meta.folderPath}`
+          : baseFolder || meta.folderPath
+      );
+      const uniqueId = combinedFolder
+        ? `custom-${`${combinedFolder}/${meta.fallbackName}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 96)}`
+        : meta.id;
+      try {
+        const parsed = parseZwoWorkout(file.xml, uniqueId, {
+          folderPath: combinedFolder,
+          fallbackName: meta.fallbackName,
+          isCustom: true,
+        });
+        if (parsed.timeline.length === 0 || parsed.totalDuration <= 0) {
+          skippedCount += 1;
+          continue;
+        }
+        byId.set(parsed.id, parsed);
+        if (combinedFolder) {
+          nextFolders.add(combinedFolder);
+        }
+        if (!firstImportedId) firstImportedId = parsed.id;
+        importedCount += 1;
+      } catch {
+        skippedCount += 1;
+      }
+    }
+
+    if (importedCount > 0) {
+      const nextWorkouts = Array.from(byId.values());
+      const nextCustomFolders = Array.from(nextFolders).sort((a, b) =>
+        a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+      );
+      set({ workouts: nextWorkouts, customFolders: nextCustomFolders });
+      saveCustomWorkouts(nextWorkouts);
+      persistFromStore();
+    }
+
+    return { importedCount, skippedCount, firstImportedId };
+  },
+
+  createWorkoutFolder: (rawFolderPath) => {
+    const clean = normalizeFolderPath(rawFolderPath);
+    if (!clean) return;
+    const state = get();
+    if (state.customFolders.includes(clean)) return;
+    const nextCustomFolders = [...state.customFolders, clean].sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+    );
+    set({ customFolders: nextCustomFolders });
+    persistFromStore();
+  },
+
+  deleteCustomWorkout: (workoutId) => {
+    const state = get();
+    const target = state.workouts.find((w) => w.id === workoutId);
+    if (!target || !target.isCustom) return;
+    const nextWorkouts = state.workouts.filter((w) => w.id !== workoutId);
+    const nextActive =
+      state.activeWorkout.id === workoutId
+        ? resolveInitialActiveWorkout(nextWorkouts, null)
+        : state.activeWorkout;
+    set({
+      workouts: nextWorkouts,
+      activeWorkout: nextActive,
+      lastStartedWorkoutId:
+        state.lastStartedWorkoutId === workoutId ? null : state.lastStartedWorkoutId,
+    });
+    saveCustomWorkouts(nextWorkouts);
+    persistFromStore();
+  },
+
+  deleteCustomFolder: (rawFolderPath) => {
+    const clean = normalizeFolderPath(rawFolderPath);
+    if (!clean) return;
+    const prefix = `${clean}/`;
+    const state = get();
+    const nextCustomFolders = state.customFolders.filter(
+      (f) => f !== clean && !f.startsWith(prefix)
+    );
+    const nextWorkouts = state.workouts.filter((w) => {
+      if (!w.isCustom) return true;
+      const wf = normalizeFolderPath(w.folderPath);
+      return wf !== clean && !wf.startsWith(prefix);
+    });
+    const activeStillExists = nextWorkouts.some((w) => w.id === state.activeWorkout.id);
+    set({
+      customFolders: nextCustomFolders,
+      workouts: nextWorkouts,
+      activeWorkout: activeStillExists
+        ? state.activeWorkout
+        : resolveInitialActiveWorkout(nextWorkouts, null),
+    });
+    saveCustomWorkouts(nextWorkouts);
+    persistFromStore();
   },
 
   startFreeRide: (initialZone = 2, autoStart = false) => {
@@ -1360,6 +1631,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       ? currentState.freeRideTargetWatts
       : snap?.targetWatts ?? 150;
 
+    const nextLastStartedId = !isFreeRide
+      ? currentState.activeWorkout.id
+      : currentState.lastStartedWorkoutId;
+    const nextLastRidden = !isFreeRide
+      ? { ...currentState.workoutLastRidden, [currentState.activeWorkout.id]: nowMs }
+      : currentState.workoutLastRidden;
+
     set({
       runState: 'running',
       musicTestZone: null,
@@ -1367,6 +1645,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       autoPaused: false,
       zeroPedalSec: 0,
       visitedSceneries,
+      lastStartedWorkoutId: nextLastStartedId,
+      workoutLastRidden: nextLastRidden,
       ...(isNewSession ? { sceneryCycleElapsedSec: 0 } : {}),
       elapsedSec: workoutEngine.getElapsedSec(),
       activeSnapshot: snap,
@@ -1374,6 +1654,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       rideLapCount: rideRecorder.getLapCount(),
       intervalPulseCount: state.intervalPulseCount + 1,
     });
+
+    if (!isFreeRide) {
+      persistFromStore();
+    }
 
     if (isNewSession) {
       // Clear any previous unrelated active checkpoint and persist initial metadata
@@ -1637,6 +1921,36 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setSceneryCycleMinutes: (sceneryCycleMinutes) => {
     set({ sceneryCycleMinutes, sceneryCycleElapsedSec: 0 });
+    persistFromStore();
+  },
+
+  setWeatherMode: (weatherMode) => {
+    if (weatherMode === 'clear') {
+      set({ weatherMode: 'clear', weatherOverlays: { ...DEFAULT_WEATHER_OVERLAYS } });
+    } else {
+      set({ weatherMode });
+    }
+    persistFromStore();
+  },
+
+  toggleWeatherOverlay: (key) => {
+    const state = get();
+    // If transitioning from Auto Cycle or a legacy preset, start cleanly from currently toggled overlays
+    const base: WeatherOverlays =
+      state.weatherMode === 'custom'
+        ? { ...state.weatherOverlays }
+        : { ...DEFAULT_WEATHER_OVERLAYS };
+    base[key] = !base[key];
+    const nextMode: WeatherMode = hasAnyWeatherOverlay(base) ? 'custom' : 'clear';
+    set({ weatherMode: nextMode, weatherOverlays: base });
+    persistFromStore();
+  },
+
+  setWeatherClear: () => {
+    set({
+      weatherMode: 'clear',
+      weatherOverlays: { ...DEFAULT_WEATHER_OVERLAYS },
+    });
     persistFromStore();
   },
 
@@ -1927,7 +2241,14 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshSavedRides: async () => {
     const rides = await listSavedRides();
-    set({ savedRides: rides });
+    const state = get();
+    const mergedLastRidden = mergeLastRiddenFromSavedRides(
+      state.workoutLastRidden,
+      rides,
+      state.workouts
+    );
+    set({ savedRides: rides, workoutLastRidden: mergedLastRidden });
+    persistFromStore();
   },
 
   deleteSavedRideById: async (rideId: string) => {
@@ -2055,13 +2376,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     const saved = finalizeRecoveryToSavedRide(recovery);
     await saveCompletedRide(saved);
     await clearActiveRideCheckpoint(recovery.meta.sessionId);
-    const existing = get().savedRides.filter((r) => r.id !== saved.id);
+    const cur = get();
+    const existing = cur.savedRides.filter((r) => r.id !== saved.id);
+    const mergedLastRidden = mergeLastRiddenFromSavedRides(
+      cur.workoutLastRidden,
+      [saved],
+      cur.workouts
+    );
     set({
       lastCompletedRide: saved,
       savedRides: [saved, ...existing],
+      workoutLastRidden: mergedLastRidden,
       unfinishedRide: null,
       activeModal: 'summary',
     });
+    persistFromStore();
   },
 
   discardUnfinishedRide: async () => {

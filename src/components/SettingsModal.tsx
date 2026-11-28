@@ -1,5 +1,8 @@
 import { ChangeEvent, useRef, useState } from 'react';
 import {
+  Cloud,
+  CloudFog,
+  CloudRain,
   Gauge,
   Keyboard,
   Layers,
@@ -9,18 +12,29 @@ import {
   Route,
   Sliders,
   Square,
+  Sun,
   Upload,
   Volume2,
   VolumeX,
+  Wind,
   X,
+  Zap,
 } from 'lucide-react';
 import { MusicZone, ZONE_BPM } from '../audio/musicEngineLogic';
 import {
-  BIKE_LINE_ART_POINTS,
-  GPS_ROUTE_PRESETS,
+  GPS_ROUTE_CATEGORIES,
+  GpsRouteCategory,
   GpsRoutePresetId,
+  getGpsRouteCategory,
+  getGpsRoutePresetsByCategory,
+  getGpsRoutePreviewPoints,
 } from '../recording/gpsRoutes';
 import { traceImageFileToNormalizedPath } from '../recording/lineArtTracer';
+import {
+  formatActiveWeatherSummary,
+  WEATHER_OVERLAY_CONTROLS,
+  WeatherOverlayKey,
+} from '../world/weatherSystem';
 import {
   QualityLevel,
   SceneryCycleMinutes,
@@ -40,7 +54,7 @@ const SCENERY_OPTIONS: Array<{ id: SceneryTheme; title: string; subtitle: string
   {
     id: 'palm-grove',
     title: 'Palm Grove',
-    subtitle: 'Cyan & pink low-poly palms, level neon grid floor, wireframe mountains, striped sun',
+    subtitle: 'Giant double cosmic moon, blazing sunset clouds, silhouetted palms & wet neon highway',
   },
   {
     id: 'cloud-horizon',
@@ -92,6 +106,11 @@ export function SettingsModal() {
   const setSceneryTheme = useAppStore((s) => s.setSceneryTheme);
   const sceneryCycleMinutes = useAppStore((s) => s.sceneryCycleMinutes);
   const setSceneryCycleMinutes = useAppStore((s) => s.setSceneryCycleMinutes);
+  const weatherMode = useAppStore((s) => s.weatherMode);
+  const weatherOverlays = useAppStore((s) => s.weatherOverlays);
+  const setWeatherMode = useAppStore((s) => s.setWeatherMode);
+  const toggleWeatherOverlay = useAppStore((s) => s.toggleWeatherOverlay);
+  const setWeatherClear = useAppStore((s) => s.setWeatherClear);
   const gpsRoutePreset = useAppStore((s) => s.gpsRoutePreset);
   const setGpsRoutePreset = useAppStore((s) => s.setGpsRoutePreset);
   const gpsRouteTargetKm = useAppStore((s) => s.gpsRouteTargetKm);
@@ -138,6 +157,9 @@ export function SettingsModal() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [activeRouteCategory, setActiveRouteCategory] = useState<GpsRouteCategory>(() =>
+    getGpsRouteCategory(gpsRoutePreset)
+  );
 
   const handleLineArtUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -149,6 +171,7 @@ export function SettingsModal() {
       const traced = await traceImageFileToNormalizedPath(file);
       const baseName = file.name.replace(/\.[^.]+$/, '').trim() || 'Custom Drawing';
       setCustomGpsRoute(baseName, traced.points, traced.closedLoop);
+      setActiveRouteCategory('gps-line-art');
       setUploadStatus(
         `Traced "${baseName}" (${traced.points.length} GPS waypoints, ${Math.round(traced.edgeCoverage * 100)}% stroke coverage)`
       );
@@ -160,12 +183,19 @@ export function SettingsModal() {
     }
   };
 
-  const previewPoints =
-    gpsRoutePreset === 'custom-drawing' && customGpsRoutePoints.length >= 2
-      ? customGpsRoutePoints
-      : gpsRoutePreset === 'bike-line-art'
-        ? BIKE_LINE_ART_POINTS
-        : null;
+  const handleSelectCategory = (category: GpsRouteCategory) => {
+    setActiveRouteCategory(category);
+    if (getGpsRouteCategory(gpsRoutePreset) !== category) {
+      const firstInCategory = getGpsRoutePresetsByCategory(category)[0];
+      if (firstInCategory) {
+        setGpsRoutePreset(firstInCategory.id);
+      }
+    }
+  };
+
+  const categoryPresets = getGpsRoutePresetsByCategory(activeRouteCategory);
+  const previewPoints = getGpsRoutePreviewPoints(gpsRoutePreset, customGpsRoutePoints);
+  const activeWeatherSummary = formatActiveWeatherSummary(weatherMode, weatherOverlays);
 
   const isAudioAudible = audioEnabled && !audioMuted && audioMasterVolume > 0;
   const masterPct = Math.round(audioMasterVolume * 100);
@@ -497,6 +527,123 @@ export function SettingsModal() {
                 Seamlessly transitions to the next 3D world through a horizon mist veil without dropping frames.
               </p>
             </div>
+
+            {/* 3D World Weather Control Panel */}
+            <div
+              className="rounded-lg bg-[#0a0820] border border-cyan-500/35 p-3.5 space-y-3"
+              data-testid="settings-weather-section"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-2 text-xs font-bold text-white uppercase tracking-wider font-display">
+                    <CloudRain className="w-4 h-4 text-cyan-300" />
+                    3D World Weather Control Panel
+                  </div>
+                  <p
+                    className="text-[11px] text-cyan-200/85 mt-0.5"
+                    data-testid="weather-active-summary"
+                  >
+                    Active: <strong className="text-white">{activeWeatherSummary}</strong>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-pressed={weatherMode === 'cycle'}
+                  onClick={() =>
+                    setWeatherMode(weatherMode === 'cycle' ? 'clear' : 'cycle')
+                  }
+                  data-testid="weather-mode-cycle"
+                  className={`min-h-[34px] px-3 rounded-md font-display text-[11px] font-bold border flex items-center gap-1.5 transition-colors ${
+                    weatherMode === 'cycle'
+                      ? 'bg-pink-500/25 border-pink-400 text-white shadow-[0_0_12px_rgba(255,42,157,0.28)]'
+                      : 'bg-[#070516] border-slate-700 text-slate-300 hover:border-cyan-400/60'
+                  }`}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Auto Cycle: {weatherMode === 'cycle' ? 'ON' : 'OFF'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {WEATHER_OVERLAY_CONTROLS.map((ctrl) => {
+                  const isClearBtn = ctrl.id === 'clear';
+                  const isActive = isClearBtn
+                    ? weatherMode === 'clear'
+                    : weatherMode === 'custom'
+                      ? weatherOverlays[ctrl.id as WeatherOverlayKey]
+                      : (weatherMode === 'fog' && ctrl.id === 'fog') ||
+                        (weatherMode === 'rain' && (ctrl.id === 'rain' || ctrl.id === 'wind')) ||
+                        (weatherMode === 'storm' &&
+                          (ctrl.id === 'rain' ||
+                            ctrl.id === 'wind' ||
+                            ctrl.id === 'lightning' ||
+                            ctrl.id === 'stormClouds'));
+
+                  const IconComp =
+                    ctrl.id === 'clear'
+                      ? Sun
+                      : ctrl.id === 'fog'
+                        ? CloudFog
+                        : ctrl.id === 'rain'
+                          ? CloudRain
+                          : ctrl.id === 'wind'
+                            ? Wind
+                            : ctrl.id === 'lightning'
+                              ? Zap
+                              : Cloud;
+
+                  return (
+                    <button
+                      key={ctrl.id}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => {
+                        if (isClearBtn) {
+                          setWeatherClear();
+                        } else {
+                          toggleWeatherOverlay(ctrl.id as WeatherOverlayKey);
+                        }
+                      }}
+                      data-testid={
+                        isClearBtn ? 'weather-mode-clear' : `weather-overlay-${ctrl.id}`
+                      }
+                      className={`min-h-[68px] p-2.5 rounded-lg border-2 text-left transition-colors flex flex-col justify-between gap-1 ${
+                        isActive
+                          ? isClearBtn
+                            ? 'bg-amber-500/20 border-amber-400 text-white shadow-[0_0_12px_rgba(251,191,36,0.25)]'
+                            : 'bg-cyan-500/22 border-cyan-400 text-white shadow-[0_0_12px_rgba(0,240,255,0.24)]'
+                          : 'bg-[#070516] border-slate-700/80 text-slate-300 hover:border-cyan-400/50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="flex items-center gap-1.5 font-display text-xs font-bold">
+                          <IconComp className="w-3.5 h-3.5 shrink-0" />
+                          {ctrl.label}
+                        </span>
+                        <span
+                          className={`text-[10px] font-display font-bold px-1.5 py-0.5 rounded uppercase ${
+                            isActive
+                              ? isClearBtn
+                                ? 'bg-amber-400/25 text-amber-200'
+                                : 'bg-cyan-400/25 text-cyan-200'
+                              : 'bg-slate-800/80 text-slate-500'
+                          }`}
+                        >
+                          {isActive ? 'ON' : 'OFF'}
+                        </span>
+                      </div>
+                      <span className="text-[10px] text-slate-300/80 leading-tight">
+                        {ctrl.subtitle}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <p className="text-[11px] text-slate-400 leading-snug">
+                Layer Fog, Rain, Wind, Lightning, and Storm Clouds individually in real time, tap Clear to reset, or turn on Auto Cycle.
+              </p>
+            </div>
           </section>
 
           {/* GPS Art Line-Drawing Route & In-Game Corners */}
@@ -527,11 +674,60 @@ export function SettingsModal() {
               </div>
             </div>
 
+            {/* 3 Route Categories: Real World Routes / GPS Line Art / F1 Tracks */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              {GPS_ROUTE_PRESETS.map((preset) => {
+              {GPS_ROUTE_CATEGORIES.map((cat) => {
+                const isSelectedCategory = activeRouteCategory === cat.id;
+                const isActiveRouteInCat = getGpsRouteCategory(gpsRoutePreset) === cat.id;
+                const count = getGpsRoutePresetsByCategory(cat.id).length;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => handleSelectCategory(cat.id)}
+                    data-testid={`gps-category-${cat.id}`}
+                    className={`min-h-[68px] p-3 rounded-lg border-2 text-left transition-colors ${
+                      isSelectedCategory
+                        ? 'bg-pink-500/20 border-pink-400 text-white shadow-[0_0_14px_rgba(255,42,157,0.24)]'
+                        : 'bg-[#0a0820] border-slate-700/80 text-slate-300 hover:border-cyan-400/50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-display text-xs font-bold">{cat.name}</span>
+                      <span
+                        className={`text-[10px] font-display font-bold tabular-nums px-1.5 py-0.5 rounded ${
+                          isActiveRouteInCat
+                            ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40'
+                            : 'bg-[#120e2e] text-slate-400'
+                        }`}
+                      >
+                        {count}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-300/80 mt-1 leading-tight">
+                      {cat.subtitle}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Routes inside the selected category */}
+            <div
+              className={
+                activeRouteCategory === 'gps-line-art'
+                  ? 'max-h-[264px] overflow-y-auto synth-scroll pr-1 grid grid-cols-2 sm:grid-cols-3 gap-2'
+                  : activeRouteCategory === 'f1-tracks'
+                    ? 'grid grid-cols-1 sm:grid-cols-3 gap-2'
+                    : 'grid grid-cols-1 gap-2'
+              }
+              data-testid={`gps-route-list-${activeRouteCategory}`}
+            >
+              {categoryPresets.map((preset) => {
                 const active = gpsRoutePreset === preset.id;
                 const isCustomEmpty =
                   preset.id === 'custom-drawing' && customGpsRoutePoints.length < 2;
+                const thumbPoints = getGpsRoutePreviewPoints(preset.id, customGpsRoutePoints);
                 return (
                   <button
                     key={preset.id}
@@ -544,20 +740,39 @@ export function SettingsModal() {
                       }
                     }}
                     data-testid={`gps-preset-${preset.id}`}
-                    className={`min-h-[78px] p-3 rounded-lg border-2 text-left transition-colors ${
+                    className={`p-2.5 rounded-lg border-2 text-left transition-colors flex flex-col justify-between gap-1.5 ${
                       active
                         ? 'bg-cyan-500/20 border-cyan-400 text-white shadow-[0_0_14px_rgba(0,240,255,0.25)]'
                         : 'bg-[#0a0820] border-slate-700/80 text-slate-300 hover:border-cyan-400/50'
                     }`}
                   >
-                    <div className="font-display text-xs font-bold">
-                      {preset.id === 'custom-drawing' && customGpsRouteName
-                        ? customGpsRouteName
-                        : preset.name}
+                    {thumbPoints && (
+                      <div className="rounded bg-[#060414]/90 border border-cyan-500/20 px-1 py-0.5">
+                        <GpsRoutePreviewSvg
+                          points={thumbPoints}
+                          height={42}
+                          strokeColor={active ? '#00f0ff' : '#7dd3fc'}
+                          label={`${preset.name} preview`}
+                        />
+                      </div>
+                    )}
+                    <div>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-display text-xs font-bold leading-tight truncate">
+                          {preset.id === 'custom-drawing' && customGpsRouteName
+                            ? customGpsRouteName
+                            : preset.name}
+                        </span>
+                        {preset.defaultLapKm && (
+                          <span className="text-[10px] font-display tabular-nums text-cyan-300 shrink-0">
+                            {preset.defaultLapKm.toFixed(2)} km
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-slate-300/80 mt-0.5 leading-tight line-clamp-2">
+                        {preset.subtitle}
+                      </p>
                     </div>
-                    <p className="text-[11px] text-slate-300/80 mt-1 leading-tight">
-                      {preset.subtitle}
-                    </p>
                   </button>
                 );
               })}
@@ -565,33 +780,44 @@ export function SettingsModal() {
 
             {/* Distance scale + Live 1:1 GPS Plot Preview */}
             <div className="rounded-lg bg-[#0a0820] border border-cyan-500/30 p-3.5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-200">
-                  Drawing Scale Distance
-                  {activeGpsRoute ? (
-                    <span className="text-cyan-300 font-display ml-1.5 tabular-nums">
-                      ({(activeGpsRoute.totalLengthM / 1000).toFixed(1)} km)
-                    </span>
-                  ) : null}
-                </span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {GPS_DISTANCE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.km}
-                      type="button"
-                      onClick={() => setGpsRouteTargetKm(opt.km)}
-                      data-testid={`gps-dist-${opt.km}`}
-                      className={`min-h-[34px] px-2.5 rounded font-display text-[11px] font-bold border transition-colors ${
-                        gpsRouteTargetKm === opt.km
-                          ? 'bg-cyan-500/25 border-cyan-400 text-white'
-                          : 'bg-[#070516] border-slate-700 text-slate-300 hover:border-cyan-400/50'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+              {activeRouteCategory === 'gps-line-art' ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-200">
+                    Drawing Scale Distance
+                    {activeGpsRoute ? (
+                      <span className="text-cyan-300 font-display ml-1.5 tabular-nums">
+                        ({(activeGpsRoute.totalLengthM / 1000).toFixed(1)} km)
+                      </span>
+                    ) : null}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {GPS_DISTANCE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.km}
+                        type="button"
+                        onClick={() => setGpsRouteTargetKm(opt.km)}
+                        data-testid={`gps-dist-${opt.km}`}
+                        className={`min-h-[34px] px-2.5 rounded font-display text-[11px] font-bold border transition-colors ${
+                          gpsRouteTargetKm === opt.km
+                            ? 'bg-cyan-500/25 border-cyan-400 text-white'
+                            : 'bg-[#070516] border-slate-700 text-slate-300 hover:border-cyan-400/50'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              ) : activeRouteCategory === 'f1-tracks' && activeGpsRoute ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-white">
+                    {activeGpsRoute.name}
+                  </span>
+                  <span className="font-display text-[11px] font-bold text-cyan-300 tabular-nums">
+                    {(activeGpsRoute.totalLengthM / 1000).toFixed(2)} km Official Lap · Repeating Circuit · 30° Banked Hairpins
+                  </span>
+                </div>
+              ) : null}
 
               {previewPoints ? (
                 <div
@@ -600,7 +826,7 @@ export function SettingsModal() {
                 >
                   <GpsRoutePreviewSvg
                     points={previewPoints}
-                    height={96}
+                    height={104}
                     label="1:1 GPS Art route preview"
                   />
                 </div>
@@ -617,7 +843,7 @@ export function SettingsModal() {
                 <p className="text-xs text-pink-300 font-medium">{uploadError}</p>
               )}
               <p className="text-[11px] text-slate-400 leading-snug">
-                Recorded .FIT GPS coordinates match the line drawing 1:1 on Strava. In-game 3D corners mirror the straights and turns while softening tiny-radius 180° hairpins into sharp, rideable bends.
+                Recorded .FIT GPS coordinates match the route or drawing 1:1 on Strava. In-game 3D corners trace tight Fairmont-style hairpins with up to 30° road banking.
               </p>
             </div>
           </section>

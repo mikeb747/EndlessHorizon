@@ -8,6 +8,7 @@ import {
   ROAD_Z_NEAR,
   RoadSample,
   sampleRoadAtZ,
+  sampleRoadBankAtZ,
   WorldRuntimeState,
 } from './roadMath';
 
@@ -37,6 +38,14 @@ export function createRoadProfileUniformArray(): THREE.Vector4[] {
 }
 
 /**
+ * Create a preallocated array of ROAD_PROFILE_COUNT float bank angles (radians, ±30° max)
+ * for GPU vertex-shader hairpin banking.
+ */
+export function createRoadBankUniformArray(): Float32Array {
+  return new Float32Array(ROAD_PROFILE_COUNT);
+}
+
+/**
  * Sample the active road spline + elevation profile into the preallocated GPU uniform array
  * with ZERO heap allocations per frame.
  */
@@ -57,6 +66,22 @@ export function packRoadProfileUniforms(
       rt.freeRideTerrain
     );
     profileOut[i].set(_packSample.x, _packSample.y, _packSample.slopeX, _packSample.slopeY);
+  }
+}
+
+/**
+ * Sample the active road banking angle (radians, up to ±30° on tight hairpins) into the
+ * preallocated GPU float uniform array with ZERO heap allocations per frame.
+ */
+export function packRoadBankUniforms(
+  rt: WorldRuntimeState,
+  bankOut: Float32Array,
+  segmentZ: Float32Array = ROAD_SEGMENT_Z
+): void {
+  const count = Math.min(bankOut.length, segmentZ.length);
+  const dist = rt.distance;
+  for (let i = 0; i < count; i++) {
+    bankOut[i] = sampleRoadBankAtZ(dist, segmentZ[i], rt);
   }
 }
 
@@ -86,9 +111,9 @@ export function getUnifiedSkyThemeParams(theme: SceneryTheme): UnifiedSkyThemePa
     case 'palm-grove':
       return {
         shaderIndex: 1,
-        sunBaseElev: 0.13,
-        sunAngularRadius: 0.21,
-        haloColorHex: '#ff2a9d',
+        sunBaseElev: 0.115,
+        sunAngularRadius: 0.145,
+        haloColorHex: '#ff4ab2',
       };
     case 'neon-city':
     default:

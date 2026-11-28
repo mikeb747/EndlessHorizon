@@ -1,8 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { getPowerZone, getTargetWatts, getEffectiveFtp, powerToSpeedKmh, formatClock, ZoneNumber } from './zones';
 import { parseZwoWorkout } from './zwoParser';
 import { BUILT_IN_HIIT_ZWO, BUILT_IN_WORKOUTS } from './builtInWorkouts';
+import {
+  filterWorkoutsForLibrary,
+  formatLastRiddenDate,
+  formatLastRiddenLabel,
+  getFolderBreadcrumbs,
+  getFolderListing,
+  getParentFolderPath,
+  mergeLastRiddenFromSavedRides,
+  parseWorkoutFilesMap,
+  resolveInitialActiveWorkout,
+} from './workoutLibrary';
 import {
   clampFreeRideCenterWatts,
   computeFreeRideTargetWatts,
@@ -26,10 +39,12 @@ import {
   computeCornerLeanAngle,
   computeForwardScrollOffset,
   computeLinearRoadT,
+  computeRoadBankAngle,
   computeRoadSegmentZ,
   computeSpeedStreakParams,
   createWorldRuntime,
   getZoneGradient,
+  MAX_BANK_ANGLE_RAD,
   MAX_VISIBLE_HEADING_RAD,
   NEON_CITY_BUILDING_MAX_JITTER,
   NEON_CITY_BUILDING_MAX_WIDTH,
@@ -47,10 +62,25 @@ import {
   ROAD_Z_SPAN,
   sampleGradeAtTime,
   sampleRoadAtZ,
+  sampleRoadBankAtZ,
   SKY_DOME_RADIUS,
   updateRoadCurveLut,
   WORLD_CAMERA_NEAR,
 } from '../world/roadMath';
+import {
+  computeOverlayWeatherTargets,
+  createWeatherRuntimeState,
+  DEFAULT_WEATHER_OVERLAYS,
+  formatActiveWeatherSummary,
+  hasAnyWeatherOverlay,
+  resolveWeatherPhaseAtTime,
+  snapWeatherToMode,
+  stepWeatherRuntime,
+  WEATHER_CYCLE_SCHEDULE,
+  WEATHER_MODE_OPTIONS,
+  WEATHER_OVERLAY_CONTROLS,
+  WeatherOverlays,
+} from '../world/weatherSystem';
 import {
   DEGRADATION_ORDER,
   detectRecommendedQuality,
@@ -58,8 +88,10 @@ import {
   GraphicsGovernor,
 } from '../world/graphicsGovernor';
 import {
+  createRoadBankUniformArray,
   createRoadProfileUniformArray,
   getUnifiedSkyThemeParams,
+  packRoadBankUniforms,
   packRoadProfileUniforms,
   ROAD_PROFILE_COUNT,
   ROAD_SEGMENT_Z,
@@ -83,11 +115,19 @@ import {
 import { buildFitFileName, encodeRideToFit, verifyFitBinary } from '../recording/fitEncoder';
 import {
   BIKE_LINE_ART_POINTS,
+  buildActiveGpsRoute,
   compileGpsRoute,
+  getGpsRouteCategory,
+  getGpsRoutePresetsByCategory,
+  getGpsRoutePreviewPoints,
+  GPS_ROUTE_CATEGORIES,
+  isValidGpsRoutePresetId,
   MAX_IN_GAME_CURVATURE,
   sampleCompiledRouteCurvature,
   sampleCompiledRouteGps,
 } from '../recording/gpsRoutes';
+import { BUILT_IN_LINE_ART_ROUTES } from '../recording/gpsLineArtCatalog';
+import { F1_TRACK_ROUTES } from '../recording/f1TracksCatalog';
 import { verifyStravaUploadAccess } from '../server/uploadAuth';
 import { traceLineDrawingRgba } from '../recording/lineArtTracer';
 import {
@@ -2378,15 +2418,356 @@ test('37. Step 7 & Final Acceptance – Strava upload auth guard + 60-minute thr
   assert.equal(fitVerification.messageCountsByGlobalNum[20], finalRide.records.length);
 });
 
+test('38. GitHub workouts folder tree, nested sub-folders, strict folder isolation, last-started home workout & Last Ridden DDMMYYYY', () => {
+  // 1) Load every .zwo file from /workouts/ on disk and parse via parseWorkoutFilesMap
+  const walkZwo = (dir: string, root: string, acc: Record<string, string>) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        walkZwo(full, root, acc);
+      } else if (ent.name.toLowerCase().endsWith('.zwo')) {
+        const rel = '/' + path.relative(root, full).replace(/\\/g, '/');
+        acc[rel] = fs.readFileSync(full, 'utf8');
+      }
+    }
+  };
 
+  const repoRoot = process.cwd();
+  const zwoMap: Record<string, string> = {};
+  walkZwo(path.join(repoRoot, 'workouts'), repoRoot, zwoMap);
 
+  const repoWorkouts = parseWorkoutFilesMap(zwoMap, 'repo');
+  assert.equal(repoWorkouts.length, 48, `Expected all 48 GitHub workouts to parse, got ${repoWorkouts.length}`);
 
+  const allLibrary = [...BUILT_IN_WORKOUTS, ...repoWorkouts];
 
+  // 2) Root folder listing MUST show TTTuneUp (38) and vo2 (6) folders and ONLY root workouts (4 built-in + 4 repo = 8)
+  const rootListing = getFolderListing(allLibrary, '');
+  assert.equal(rootListing.workouts.length, 8);
+  assert.deepEqual(
+    rootListing.subfolders.map((f) => ({ name: f.name, count: f.workoutCount })),
+    [
+      { name: 'TTTuneUp', count: 38 },
+      { name: 'vo2', count: 6 },
+    ]
+  );
+  // Workouts inside TTTuneUp or vo2 must NEVER appear in the root workout list
+  assert.equal(
+    rootListing.workouts.some((w) => w.folderPath === 'TTTuneUp' || w.folderPath === 'vo2'),
+    false
+  );
 
+  // 3) Opening TTTuneUp shows only its 38 workouts; opening vo2 shows only its 6 workouts
+  const ttListing = getFolderListing(allLibrary, 'TTTuneUp');
+  assert.equal(ttListing.workouts.length, 38);
+  assert.equal(ttListing.subfolders.length, 0);
 
+  const vo2Listing = getFolderListing(allLibrary, 'vo2');
+  assert.equal(vo2Listing.workouts.length, 6);
+  assert.equal(vo2Listing.subfolders.length, 0);
 
+  // 4) Nested sub-folders: a folder can contain both sub-folders and multiple workouts
+  const nestedWorkout = parseZwoWorkout(BUILT_IN_HIIT_ZWO, 'custom-nested-1', {
+    folderPath: 'TTTuneUp/Week 1/Day 1',
+    isCustom: true,
+  });
+  const nestedListingRoot = getFolderListing([...allLibrary, nestedWorkout], 'TTTuneUp', [
+    'TTTuneUp/Week 2',
+  ]);
+  assert.equal(nestedListingRoot.workouts.length, 38);
+  assert.deepEqual(
+    nestedListingRoot.subfolders.map((f) => ({
+      name: f.name,
+      path: f.path,
+      workouts: f.workoutCount,
+      subfolders: f.subfolderCount,
+    })),
+    [
+      { name: 'Week 1', path: 'TTTuneUp/Week 1', workouts: 1, subfolders: 1 },
+      { name: 'Week 2', path: 'TTTuneUp/Week 2', workouts: 0, subfolders: 0 },
+    ]
+  );
+  assert.deepEqual(getFolderBreadcrumbs('TTTuneUp/Week 1/Day 1'), [
+    { name: 'All Folders', path: '' },
+    { name: 'TTTuneUp', path: 'TTTuneUp' },
+    { name: 'Week 1', path: 'TTTuneUp/Week 1' },
+    { name: 'Day 1', path: 'TTTuneUp/Week 1/Day 1' },
+  ]);
+  assert.equal(getParentFolderPath('TTTuneUp/Week 1/Day 1'), 'TTTuneUp/Week 1');
+  assert.equal(getParentFolderPath('TTTuneUp'), '');
 
+  // Search inside a folder finds nested workouts while normal browse keeps folder isolation
+  const searchInTt = filterWorkoutsForLibrary([...allLibrary, nestedWorkout], {
+    currentFolderPath: 'TTTuneUp',
+    query: 'HIIT30/15',
+    selectedTag: 'All',
+  });
+  assert.equal(searchInTt.isSearching, true);
+  assert.equal(searchInTt.workouts.some((w) => w.id === 'custom-nested-1'), true);
 
+  // 5) Previous workout started resolves as the Home Screen active workout
+  const gorby = repoWorkouts.find((w) => w.name.toLowerCase().includes('gorby'))!;
+  assert.ok(gorby);
+  assert.equal(resolveInitialActiveWorkout(allLibrary, gorby.id).id, gorby.id);
+  assert.equal(resolveInitialActiveWorkout(allLibrary, 'non-existent-id').id, allLibrary[0].id);
 
+  // 6) Last Ridden: DDMMYYYY formatting & backfill from SavedRide history
+  const sampleDate = new Date(2026, 10, 5, 14, 30, 0).getTime(); // 05 Nov 2026
+  assert.equal(formatLastRiddenDate(sampleDate), '05112026');
+  assert.equal(formatLastRiddenLabel(sampleDate), 'Last Ridden: 05112026');
+  assert.equal(formatLastRiddenLabel(null), 'Last Ridden: Never');
 
+  const olderTs = new Date(2026, 9, 12, 8, 0, 0).getTime();
+  const newerTs = new Date(2026, 10, 28, 9, 15, 0).getTime();
+  const merged = mergeLastRiddenFromSavedRides(
+    { [gorby.id]: olderTs },
+    [
+      { workoutId: gorby.id, workoutName: gorby.name, startTimeMs: newerTs },
+      { workoutId: 'freeride-session', workoutName: 'Free Ride', startTimeMs: newerTs },
+    ],
+    allLibrary
+  );
+  assert.equal(merged[gorby.id], newerTs);
+  assert.equal(formatLastRiddenLabel(merged[gorby.id]), 'Last Ridden: 28112026');
+  assert.equal(merged['freeride-session'], undefined);
+});
 
+test('Tight Fairmont hairpins reach 30-degree road banking with correct sign and packed shader uniforms', () => {
+  // Exact 30° banking constant
+  assert.ok(Math.abs(MAX_BANK_ANGLE_RAD - Math.PI / 6) < 1e-6);
+
+  // Straight road -> 0° bank
+  assert.equal(computeRoadBankAngle(0), 0);
+
+  // Right turn (curvature > 0) -> negative Z roll (outer left edge rises, inner right edge dips)
+  const rightHairpinBank = computeRoadBankAngle(MAX_IN_GAME_CURVATURE);
+  assert.ok(
+    Math.abs(rightHairpinBank + MAX_BANK_ANGLE_RAD) < 1e-4,
+    `Expected -30° (-${MAX_BANK_ANGLE_RAD.toFixed(4)} rad) on tight right hairpin, got ${rightHairpinBank.toFixed(4)}`
+  );
+
+  // Left turn (curvature < 0) -> positive Z roll (outer right edge rises, inner left edge dips)
+  const leftHairpinBank = computeRoadBankAngle(-MAX_IN_GAME_CURVATURE);
+  assert.ok(
+    Math.abs(leftHairpinBank - MAX_BANK_ANGLE_RAD) < 1e-4,
+    `Expected +30° (+${MAX_BANK_ANGLE_RAD.toFixed(4)} rad) on tight left hairpin, got ${leftHairpinBank.toFixed(4)}`
+  );
+
+  // Circuit de Monaco includes the Fairmont Hairpin -> verify tight curvature and strong banking in curve LUT
+  const monaco = buildActiveGpsRoute({ presetId: 'f1-monaco', targetDistanceKm: 15 });
+  assert.ok(monaco);
+  assert.equal(monaco.closedLoop, true);
+  assert.ok(Math.abs(monaco.totalLengthM - 3337) < 2, `Expected 3337 m Monaco lap, got ${monaco.totalLengthM}`);
+
+  let peakAbsK = 0;
+  let peakDist = 0;
+  for (let d = 0; d < monaco.totalLengthM; d += 5) {
+    const absK = Math.abs(sampleCompiledRouteCurvature(monaco, d));
+    if (absK > peakAbsK) {
+      peakAbsK = absK;
+      peakDist = d;
+    }
+  }
+  assert.ok(
+    peakAbsK >= 0.055,
+    `Expected Monaco Fairmont Hairpin peak curvature >= 0.055 rad/m, got ${peakAbsK.toFixed(4)}`
+  );
+
+  const rt = createWorldRuntime();
+  rt.gpsRoute = monaco;
+  rt.distance = peakDist;
+  updateRoadCurveLut(rt);
+  assert.equal(rt.curveLutReady, true);
+
+  const bankAtApex = sampleRoadBankAtZ(rt.distance, 0, rt);
+  assert.ok(
+    Math.abs(bankAtApex) >= (20 * Math.PI) / 180 && Math.abs(bankAtApex) <= MAX_BANK_ANGLE_RAD + 1e-4,
+    `Expected strong 20°–30° banking at Fairmont Hairpin apex, got ${(Math.abs(bankAtApex) * 180 / Math.PI).toFixed(1)}°`
+  );
+
+  const bankUniforms = createRoadBankUniformArray();
+  packRoadBankUniforms(rt, bankUniforms, ROAD_SEGMENT_Z);
+  assert.equal(bankUniforms.length, ROAD_PROFILE_COUNT);
+  for (let i = 0; i < bankUniforms.length; i++) {
+    assert.ok(Number.isFinite(bankUniforms[i]));
+    assert.ok(Math.abs(bankUniforms[i]) <= MAX_BANK_ANGLE_RAD + 1e-4);
+  }
+
+  // Verify smoothed bank LUT has low curvature/second-difference (no wavy road ribbon oscillation)
+  let maxSecondDiff = 0;
+  for (let i = 1; i < rt.curveLutBank.length - 1; i++) {
+    const d2 = Math.abs(
+      rt.curveLutBank[i - 1] - 2 * rt.curveLutBank[i] + rt.curveLutBank[i + 1]
+    );
+    if (d2 > maxSecondDiff) maxSecondDiff = d2;
+  }
+  assert.ok(
+    maxSecondDiff < (2.5 * Math.PI) / 180,
+    `Expected smooth non-wavy bank LUT (max second-diff < 2.5°), got ${(maxSecondDiff * 180 / Math.PI).toFixed(2)}°`
+  );
+});
+
+test('GPS Art routes are organized into 3 categories (Real World, GPS Line Art with 12 new drawings, F1 Tracks) and compile 1:1', () => {
+  assert.deepEqual(
+    GPS_ROUTE_CATEGORIES.map((c) => c.id),
+    ['real-world', 'gps-line-art', 'f1-tracks']
+  );
+
+  // Real World Routes: Ura-shima Loop
+  const realWorld = getGpsRoutePresetsByCategory('real-world');
+  assert.deepEqual(realWorld.map((r) => r.id), ['urashima-loop']);
+  assert.equal(getGpsRouteCategory('urashima-loop'), 'real-world');
+  assert.equal(buildActiveGpsRoute({ presetId: 'urashima-loop', targetDistanceKm: 15 }), null);
+
+  // GPS Line Art: Original Single-Line Bike + all 12 attached line drawings + Custom upload
+  assert.equal(BUILT_IN_LINE_ART_ROUTES.length, 13);
+  const lineArtPresets = getGpsRoutePresetsByCategory('gps-line-art');
+  assert.equal(lineArtPresets.length, 14); // 13 built-in + custom-drawing
+  assert.equal(lineArtPresets[0].id, 'bike-line-art');
+  assert.equal(lineArtPresets[lineArtPresets.length - 1].id, 'custom-drawing');
+
+  for (const art of BUILT_IN_LINE_ART_ROUTES) {
+    assert.equal(isValidGpsRoutePresetId(art.id), true);
+    assert.equal(getGpsRouteCategory(art.id), 'gps-line-art');
+    const preview = getGpsRoutePreviewPoints(art.id, []);
+    assert.ok(preview && preview.length >= 40, `Expected dense preview points for ${art.id}`);
+    const compiled = buildActiveGpsRoute({ presetId: art.id, targetDistanceKm: 12 });
+    assert.ok(compiled, `Expected compiled route for ${art.id}`);
+    assert.ok(Math.abs(compiled.totalLengthM - 12000) < 5);
+    const startGps = sampleCompiledRouteGps(compiled, 0);
+    const midGps = sampleCompiledRouteGps(compiled, 6000);
+    const endGps = sampleCompiledRouteGps(compiled, 12000);
+    assert.ok(Number.isFinite(startGps.latDeg) && Number.isFinite(startGps.lonDeg));
+    assert.ok(Number.isFinite(midGps.latDeg) && Number.isFinite(midGps.lonDeg));
+    assert.ok(Number.isFinite(endGps.latDeg) && Number.isFinite(endGps.lonDeg));
+  }
+
+  // F1 Tracks: Monaco, Spa, Suzuka, Silverstone, Monza
+  assert.equal(F1_TRACK_ROUTES.length, 5);
+  const f1Presets = getGpsRoutePresetsByCategory('f1-tracks');
+  assert.deepEqual(
+    f1Presets.map((r) => r.id),
+    ['f1-monaco', 'f1-spa', 'f1-suzuka', 'f1-silverstone', 'f1-monza']
+  );
+
+  for (const track of F1_TRACK_ROUTES) {
+    assert.equal(isValidGpsRoutePresetId(track.id), true);
+    assert.equal(getGpsRouteCategory(track.id), 'f1-tracks');
+    const compiled = buildActiveGpsRoute({ presetId: track.id, targetDistanceKm: 15 });
+    assert.ok(compiled);
+    assert.equal(compiled.closedLoop, true);
+    assert.ok(Math.abs(compiled.totalLengthM - track.lapDistanceKm * 1000) < 2);
+    // Closed loop wraps seamlessly past 1 full lap
+    const lap0 = sampleCompiledRouteGps(compiled, 250);
+    const lap1 = sampleCompiledRouteGps(compiled, compiled.totalLengthM + 250);
+    assert.ok(Math.abs(lap0.latDeg - lap1.latDeg) < 1e-6);
+    assert.ok(Math.abs(lap0.lonDeg - lap1.lonDeg) < 1e-6);
+  }
+
+  assert.equal(isValidGpsRoutePresetId('invalid-route-xyz'), false);
+});
+
+test('In-game weather cycle transitions smoothly through Clear -> Fog -> Rain -> Storm -> Clear with waves & lightning', () => {
+  assert.equal(WEATHER_MODE_OPTIONS.length, 5);
+  assert.equal(WEATHER_CYCLE_SCHEDULE.length, 4);
+
+  // Verify deterministic phase schedule resolution
+  assert.equal(resolveWeatherPhaseAtTime('cycle', 0), 'clear');
+  assert.equal(resolveWeatherPhaseAtTime('cycle', 60), 'fog');
+  assert.equal(resolveWeatherPhaseAtTime('cycle', 110), 'rain');
+  assert.equal(resolveWeatherPhaseAtTime('cycle', 170), 'storm');
+  assert.equal(resolveWeatherPhaseAtTime('cycle', 210), 'clear'); // wraps cleanly after 205s cycle
+
+  // Step through a full weather cycle and verify smooth transitions + storm lightning flashes
+  const weather = createWeatherRuntimeState();
+  const seenPhases = new Set<string>();
+  let maxFog = 0;
+  let maxRain = 0;
+  let maxWave = 0;
+  let maxLightning = 0;
+  let maxClouds = 0;
+
+  for (let i = 0; i < 2300; i++) {
+    stepWeatherRuntime(weather, 'cycle', 0.1);
+    seenPhases.add(weather.current.phase);
+    if (weather.current.fogFactor > maxFog) maxFog = weather.current.fogFactor;
+    if (weather.current.rainIntensity > maxRain) maxRain = weather.current.rainIntensity;
+    if (weather.current.waveAmplitude > maxWave) maxWave = weather.current.waveAmplitude;
+    if (weather.current.lightningFlash > maxLightning) maxLightning = weather.current.lightningFlash;
+    if (weather.current.cloudCover > maxClouds) maxClouds = weather.current.cloudCover;
+  }
+
+  assert.deepEqual([...seenPhases].sort(), ['clear', 'fog', 'rain', 'storm']);
+  assert.ok(maxFog > 0.75, `Expected strong coastal fog, got ${maxFog}`);
+  assert.ok(maxRain > 0.85, `Expected heavy storm rain, got ${maxRain}`);
+  assert.ok(maxWave > 0.75, `Expected high wind-driven waves, got ${maxWave}`);
+  assert.ok(maxClouds > 0.85, `Expected dense storm clouds, got ${maxClouds}`);
+  assert.ok(maxLightning > 0.5, `Expected lightning flash trigger during storm, got ${maxLightning}`);
+
+  // Manual override to 'clear' smoothly clears all storm effects
+  for (let i = 0; i < 80; i++) {
+    stepWeatherRuntime(weather, 'clear', 0.1);
+  }
+  assert.equal(weather.current.phase, 'clear');
+  assert.ok(weather.current.rainIntensity < 0.05);
+  assert.ok(weather.current.fogFactor < 0.05);
+  assert.ok(weather.current.stormDarkness < 0.05);
+});
+
+test('Settings Weather Control Panel toggles Clear, Fog, Rain, Wind, Lightning, and Storm Clouds independently and in layers', () => {
+  // All 6 requested controls exist in exact order
+  assert.deepEqual(
+    WEATHER_OVERLAY_CONTROLS.map((c) => c.id),
+    ['clear', 'fog', 'rain', 'wind', 'lightning', 'stormClouds']
+  );
+
+  // Default overlays are all off -> Clear
+  assert.equal(hasAnyWeatherOverlay(DEFAULT_WEATHER_OVERLAYS), false);
+  assert.equal(formatActiveWeatherSummary('clear', DEFAULT_WEATHER_OVERLAYS), 'Clear');
+  assert.ok(formatActiveWeatherSummary('cycle', DEFAULT_WEATHER_OVERLAYS).startsWith('Auto Cycle'));
+
+  // Pure Fog overlay raises fog without activating rain or lightning
+  const fogOnly: WeatherOverlays = { ...DEFAULT_WEATHER_OVERLAYS, fog: true };
+  const fogTarget = computeOverlayWeatherTargets(fogOnly);
+  assert.ok(fogTarget.fogFactor > 0.8);
+  assert.equal(fogTarget.rainIntensity, 0);
+  assert.equal(fogTarget.lightningEnabled, false);
+
+  // Pure Wind overlay drives high wind & waves without rain
+  const windOnly: WeatherOverlays = { ...DEFAULT_WEATHER_OVERLAYS, wind: true };
+  const windTarget = computeOverlayWeatherTargets(windOnly);
+  assert.ok(windTarget.windStrength > 0.8);
+  assert.ok(windTarget.waveAmplitude > 0.7);
+  assert.equal(windTarget.rainIntensity, 0);
+
+  // Combined Rain + Lightning + Storm Clouds activates all layers and triggers lightning bolts
+  const combo: WeatherOverlays = {
+    fog: false,
+    rain: true,
+    wind: false,
+    lightning: true,
+    stormClouds: true,
+  };
+  assert.equal(hasAnyWeatherOverlay(combo), true);
+  assert.equal(formatActiveWeatherSummary('custom', combo), 'Rain + Lightning + Storm Clouds');
+
+  const rt = createWeatherRuntimeState();
+  snapWeatherToMode(rt, 'custom', combo);
+  assert.ok(rt.current.rainIntensity > 0.8);
+  assert.ok(rt.current.cloudCover > 0.85);
+
+  let maxLightning = 0;
+  for (let i = 0; i < 120; i++) {
+    stepWeatherRuntime(rt, 'custom', 0.1, combo);
+    if (rt.current.lightningFlash > maxLightning) maxLightning = rt.current.lightningFlash;
+  }
+  assert.ok(maxLightning > 0.5, `Expected custom Lightning overlay to strike, got maxFlash=${maxLightning}`);
+
+  // Toggling Clear resets all overlays cleanly
+  snapWeatherToMode(rt, 'clear', DEFAULT_WEATHER_OVERLAYS);
+  assert.equal(rt.current.phase, 'clear');
+  assert.equal(rt.current.rainIntensity, 0);
+  assert.equal(rt.current.fogFactor, 0);
+  assert.equal(rt.current.cloudCover, 0);
+  assert.equal(rt.current.lightningFlash, 0);
+});

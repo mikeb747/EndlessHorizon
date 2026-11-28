@@ -28,6 +28,7 @@ import {
   ROAD_Z_SPAN,
   RoadSample,
   sampleRoadAtZ,
+  sampleRoadBankAtZ,
   WorldRuntimeState,
 } from './roadMath';
 import { getUnifiedSkyThemeParams } from './roadShaderHelpers';
@@ -51,8 +52,6 @@ const _colCyanTrash = new THREE.Color('#00e8ff');
 const _colPinkTrash = new THREE.Color('#ff3ca8');
 const _colMagentaBike = new THREE.Color('#ff2a9d');
 const _colCyanBike = new THREE.Color('#00f0ff');
-const _colCyanPalm = new THREE.Color('#00d8e8');
-const _colPinkPalm = new THREE.Color('#e63a9c');
 const _colCyanRain = new THREE.Color('#5cf0ff');
 const _colPinkRain = new THREE.Color('#e68aff');
 const _colCyanBollard = new THREE.Color('#3cf0ff');
@@ -71,6 +70,7 @@ for (let i = 0; i <= STRIP_SEGMENTS; i++) {
 // Reusable per-frame centerline buffers for Neon City sidewalks & Causeway embankments
 const _cityCenterX = new Float32Array(STRIP_SEGMENTS + 1);
 const _cityCenterY = new Float32Array(STRIP_SEGMENTS + 1);
+const _cityCenterBank = new Float32Array(STRIP_SEGMENTS + 1);
 
 /**
  * Shared terrain-conforming wide ground/water ribbon matching NeonRoad's non-linear
@@ -183,6 +183,10 @@ function UnifiedSynthwaveSky({
         uCamForward: { value: new THREE.Vector3(0, 0, -1) },
         uAspect: { value: 1.77 },
         uTanHalfFov: { value: Math.tan(THREE.MathUtils.degToRad(30)) },
+        uCloudCover: { value: 0 },
+        uStormDarkness: { value: 0 },
+        uLightningFlash: { value: 0 },
+        uFogFactor: { value: 0 },
       },
       vertexShader: `
         varying vec2 vNdc;
@@ -205,11 +209,34 @@ function UnifiedSynthwaveSky({
         uniform vec3 uCamForward;
         uniform float uAspect;
         uniform float uTanHalfFov;
+        uniform float uCloudCover;
+        uniform float uStormDarkness;
+        uniform float uLightningFlash;
+        uniform float uFogFactor;
 
         float hash21(vec2 p) {
           p = fract(p * vec2(123.34, 456.21));
           p += dot(p, p + 45.32);
           return fract(p.x * p.y);
+        }
+
+        float valueNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          float a = hash21(i);
+          float b = hash21(i + vec2(1.0, 0.0));
+          float c = hash21(i + vec2(0.0, 1.0));
+          float d = hash21(i + vec2(1.0, 1.0));
+          return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+        }
+
+        float fbmClouds(vec2 p) {
+          float v = 0.0;
+          v += 0.55 * valueNoise(p);
+          v += 0.30 * valueNoise(p * 2.07 + vec2(3.1, -1.7));
+          v += 0.15 * valueNoise(p * 4.13 - vec2(1.4, 2.3));
+          return v;
         }
 
         void main() {
@@ -242,14 +269,32 @@ function UnifiedSynthwaveSky({
             upper = mix(upper, topCol, smoothstep(0.24, 0.78, max(0.0, elev)));
             skyCol = mix(nadirCol, upper, smoothstep(-0.14, 0.04, elev));
           } else if (uTheme > 0.5) {
-            // Palm Grove
-            vec3 nadirCol = vec3(0.06, 0.025, 0.16);
-            vec3 horCol   = vec3(0.36, 0.10, 0.44);
-            vec3 midCol   = vec3(0.15, 0.05, 0.30);
-            vec3 topCol   = vec3(0.045, 0.02, 0.13);
-            vec3 upper = mix(horCol, midCol, smoothstep(0.0, 0.24, max(0.0, elev)));
-            upper = mix(upper, topCol, smoothstep(0.20, 0.72, max(0.0, elev)));
-            skyCol = mix(nadirCol, upper, smoothstep(-0.12, 0.04, elev));
+            // Palm Grove: deep midnight cosmos + glowing electric cyan nebula -> magenta -> coral-gold sunset horizon
+            vec3 nadirCol = vec3(0.04, 0.015, 0.11);
+            vec3 goldHor  = vec3(1.0, 0.68, 0.28);
+            vec3 coralHor = vec3(0.95, 0.26, 0.44);
+            vec3 magMid   = vec3(0.36, 0.08, 0.42);
+            vec3 deepTop  = vec3(0.035, 0.035, 0.18);
+
+            float ePos = max(0.0, elev);
+            vec3 upper = mix(goldHor, coralHor, smoothstep(0.0, 0.075, ePos));
+            upper = mix(upper, magMid, smoothstep(0.065, 0.20, ePos));
+            upper = mix(upper, deepTop, smoothstep(0.18, 0.40, ePos));
+            skyCol = mix(nadirCol, upper, smoothstep(-0.08, 0.025, elev));
+
+            // Glowing electric cyan-teal cosmic nebula clouds visible high in the 16:9 sky above the double moon
+            if (elev > 0.14) {
+              float az = atan(rayDir.x, -rayDir.z);
+              vec2 nebUv = vec2(az * 2.6 + 0.4, elev * 4.8);
+              float nebN = fbmClouds(nebUv + vec2(uTime * 0.008, 0.0));
+              float nebN2 = fbmClouds(nebUv * 1.9 - vec2(1.4, 2.2));
+              float nebMask = smoothstep(0.36, 0.74, nebN * 0.65 + nebN2 * 0.35)
+                * smoothstep(0.16, 0.27, elev)
+                * (1.0 - smoothstep(0.46, 0.72, elev));
+              // Rich cyan-turquoise cosmic clouds flanking upper-right & upper-left just like reference
+              float pocket = 0.62 + 0.45 * smoothstep(0.08, 0.65, abs(az - 0.12));
+              skyCol += vec3(0.0, 0.78, 1.0) * nebMask * pocket * 0.78 * (1.0 - uCloudCover * 0.88);
+            }
           } else {
             // Neon City
             vec3 nadirCol = vec3(0.04, 0.02, 0.11);
@@ -269,64 +314,139 @@ function UnifiedSynthwaveSky({
             vec2 cell = floor(starGrid);
             vec2 f = fract(starGrid) - 0.5;
             float rnd = hash21(cell);
-            if (rnd > 0.90) {
+            if (rnd > 0.89) {
               vec2 starOff = vec2(hash21(cell + 17.3) - 0.5, hash21(cell + 41.9) - 0.5) * 0.62;
               float distToStar = length(f - starOff);
               float starRadius = mix(0.045, 0.09, fract(rnd * 27.1));
               float starCore = 1.0 - smoothstep(0.0, starRadius, distToStar);
               float twinkle = 0.68 + 0.32 * sin(uTime * (1.8 + fract(rnd * 13.7) * 2.4) + rnd * 62.8);
               float horizonFade = smoothstep(0.06, 0.24, elev);
-              skyCol += vec3(0.84, 0.91, 1.0) * starCore * twinkle * horizonFade * 0.92;
+              float starVis = clamp(1.0 - uCloudCover * 0.92, 0.0, 1.0);
+              skyCol += vec3(0.86, 0.94, 1.0) * starCore * twinkle * horizonFade * 0.95 * starVis;
             }
           }
 
-          // 3) Synthwave Horizon Sun + soft outer halo projected onto the forward sky hemisphere
+          // 3) Synthwave Horizon Sun / Palm Grove Stacked Double Cosmic Moon + Blazing Horizon Sun
           if (rayDir.z < -0.15) {
             float invZ = 1.0 / max(0.15, -rayDir.z);
-            vec2 sunProj = vec2(rayDir.x * invZ, rayDir.y * invZ - uSunElev);
-            vec2 sunP = sunProj / max(0.05, uSunRadius);
+            vec2 proj = vec2(rayDir.x * invZ, rayDir.y * invZ - uSunElev);
+            vec2 sunP = proj / max(0.05, uSunRadius);
             float sunD = length(sunP);
+            float sunVis = clamp(1.0 - uCloudCover * 0.72, 0.18, 1.0);
 
-            // Soft outer halo glow around the horizon sun
-            float halo = exp(-sunD * sunD * 1.45) * 0.24;
-            skyCol += uHaloColor * halo;
+            if (uTheme > 0.5 && uTheme < 1.5) {
+              // PALM GROVE: Iconic stacked double cosmic moon + radiant low horizon sun core + sunset clouds
+              // Soft magenta-coral halo around the twin moons
+              float outerHalo = exp(-sunD * sunD * 0.65) * 0.34;
+              skyCol += vec3(1.0, 0.28, 0.68) * outerHalo * sunVis;
 
-            if (sunD < 1.02) {
-              float y = clamp(sunP.y * 0.5 + 0.5, 0.0, 1.0);
-              vec3 sunCol;
-              float alpha = 1.0 - smoothstep(0.955, 1.0, sunD);
+              // A) Upper glowing magenta-violet crescent planet/moon crowning behind the main supermoon
+              vec2 upperP = (sunP - vec2(0.0, 0.44)) / 0.94;
+              float upperD = length(upperP);
+              if (upperD < 1.04) {
+                float upperEdge = 1.0 - smoothstep(0.95, 1.01, upperD);
+                float lunarTex = fbmClouds(upperP * 4.2 + vec2(4.2, 1.7));
+                vec3 upperDark = vec3(0.42, 0.07, 0.66);
+                vec3 upperBright = vec3(1.0, 0.38, 0.98);
+                vec3 upperCol = mix(upperDark, upperBright, smoothstep(0.24, 0.80, lunarTex));
+                // Crisp luminous pink-white rim highlight along the top crescent arc
+                float rimGlow = smoothstep(0.76, 0.99, upperD) * smoothstep(-0.05, 0.75, upperP.y);
+                upperCol += vec3(1.0, 0.82, 1.0) * rimGlow * 1.1;
+                skyCol = mix(skyCol, upperCol, clamp(upperEdge * sunVis, 0.0, 1.0));
+              }
 
-              if (uTheme > 2.5) {
-                // Island Causeway coastal sunset orb
-                vec3 topCol = vec3(1.0, 0.78, 0.44);
-                vec3 midCol = vec3(0.98, 0.46, 0.44);
-                vec3 botCol = vec3(0.86, 0.28, 0.56);
-                sunCol = mix(botCol, midCol, smoothstep(0.0, 0.48, y));
-                sunCol = mix(sunCol, topCol, smoothstep(0.45, 1.0, y));
-                float stripeAlpha = 1.0;
-                if (y < 0.46) {
-                  float stripeWave = fract(y * 16.0 - uTime * 0.04);
-                  float gapThickness = mix(0.38, 0.08, y / 0.46);
-                  stripeAlpha = step(gapThickness, stripeWave);
-                }
-                alpha *= stripeAlpha;
-                sunCol *= 1.12;
-              } else if (uTheme > 1.5) {
-                // Cloud Horizon radiant white-cyan glowing orb
-                vec3 core = vec3(0.95, 0.99, 1.0);
-                vec3 mid = vec3(0.45, 0.92, 1.0);
-                vec3 rim = vec3(0.92, 0.45, 0.98);
-                sunCol = mix(core, mid, smoothstep(0.18, 0.86, sunD));
-                sunCol = mix(sunCol, rim, smoothstep(0.84, 1.0, sunD));
-                sunCol *= 1.15;
-              } else {
-                if (uTheme > 0.5) {
-                  // Palm Grove warm coral-magenta to golden sunset
-                  vec3 topCol = vec3(0.92, 0.30, 0.62);
-                  vec3 midCol = vec3(0.96, 0.48, 0.42);
-                  vec3 botCol = vec3(0.98, 0.72, 0.36);
-                  sunCol = mix(botCol, midCol, smoothstep(0.0, 0.52, y));
-                  sunCol = mix(sunCol, topCol, smoothstep(0.48, 1.0, y));
+              // B) Main massive marbled golden-coral-pink full supermoon
+              if (sunD < 1.03) {
+                float yMoon = clamp(sunP.y * 0.5 + 0.5, 0.0, 1.0);
+                float moonEdge = 1.0 - smoothstep(0.96, 1.01, sunD);
+                // High-contrast marbled lunar craters & maria
+                float m1 = fbmClouds(sunP * 3.8 + vec2(1.1, 2.8));
+                float m2 = fbmClouds(sunP * 8.0 - vec2(2.6, 0.9));
+                float craters = smoothstep(0.28, 0.74, m1 * 0.65 + m2 * 0.35);
+
+                vec3 botGold = vec3(1.0, 0.88, 0.40);
+                vec3 midCoral = vec3(0.98, 0.32, 0.48);
+                vec3 topPink = vec3(0.94, 0.24, 0.66);
+                vec3 baseMoon = mix(botGold, midCoral, smoothstep(0.08, 0.56, yMoon));
+                baseMoon = mix(baseMoon, topPink, smoothstep(0.55, 1.0, yMoon));
+
+                vec3 brightPatch = mix(vec3(1.0, 0.96, 0.70), vec3(1.0, 0.84, 0.78), yMoon);
+                vec3 moonCol = mix(baseMoon * 0.72, brightPatch, craters * 0.92);
+
+                // Luminous golden-white top rim & intense warm glow near bottom horizon sun
+                float topRim = smoothstep(0.84, 0.99, sunD) * smoothstep(-0.1, 0.85, sunP.y);
+                moonCol += vec3(1.0, 0.90, 0.74) * topRim * 0.62;
+                moonCol = mix(moonCol, vec3(1.0, 0.95, 0.70), smoothstep(0.26, 0.0, yMoon) * 0.72);
+                skyCol = mix(skyCol, moonCol, clamp(moonEdge * sunVis, 0.0, 1.0));
+              }
+
+              // C) Blazing white-gold low horizon sun core right at the road vanishing point
+              vec2 lowSunP = vec2(rayDir.x * invZ, rayDir.y * invZ - 0.015) / 0.048;
+              float lowSunD = length(lowSunP);
+              float coreBloom = exp(-lowSunD * lowSunD * 0.25) * 0.68 + exp(-lowSunD * lowSunD * 1.9) * 0.95;
+              skyCol += vec3(1.0, 0.94, 0.70) * coreBloom * smoothstep(-0.04, 0.03, elev) * sunVis;
+
+              // D) Billowing sunset hot-pink & coral cumulus clouds flanking left and right of the twin moons
+              if (elev > 0.005 && elev < 0.34) {
+                float az = atan(rayDir.x, -rayDir.z);
+                float wingMask = smoothstep(0.14, 0.34, abs(az));
+                vec2 cUv = vec2(az * 4.8 + sign(az) * uTime * 0.012, elev * 8.4);
+                float cn = fbmClouds(cUv);
+                float cn2 = fbmClouds(cUv * 2.0 + vec2(3.7, -1.2));
+                float billow = smoothstep(0.40, 0.74, cn * 0.68 + cn2 * 0.32);
+                float heightEnv = smoothstep(0.01, 0.075, elev) * (1.0 - smoothstep(0.18, 0.33, elev));
+                float cloudAlpha = billow * wingMask * heightEnv * (1.0 - uCloudCover * 0.68);
+
+                vec3 cloudBelly = vec3(0.20, 0.06, 0.34);
+                vec3 cloudLit = mix(vec3(1.0, 0.44, 0.58), vec3(1.0, 0.20, 0.68), smoothstep(0.04, 0.22, elev));
+                vec3 pinkCloudCol = mix(cloudBelly, cloudLit, smoothstep(0.42, 0.76, cn2));
+                skyCol = mix(skyCol, pinkCloudCol, clamp(cloudAlpha * 0.94, 0.0, 0.94));
+              }
+
+              // E) Distant serrated coastal island/mountain horizon silhouette
+              float azH = atan(rayDir.x, -rayDir.z);
+              float peakWave =
+                0.012 +
+                0.020 * abs(sin(azH * 5.2 + 0.4)) +
+                0.014 * abs(sin(azH * 11.7 - 1.1)) +
+                0.009 * sin(azH * 21.3) * 0.5 +
+                0.042 * smoothstep(0.28, 0.78, abs(azH));
+              float ridgeMask = (1.0 - smoothstep(peakWave - 0.004, peakWave + 0.005, elev)) * smoothstep(-0.02, 0.004, elev);
+              vec3 distantRidgeCol = mix(vec3(0.14, 0.04, 0.22), vec3(0.07, 0.02, 0.14), smoothstep(0.15, 0.7, abs(azH)));
+              skyCol = mix(skyCol, distantRidgeCol, ridgeMask * 0.88);
+            } else {
+              // Soft outer halo glow around the horizon sun (Neon City, Cloud Horizon, Island Causeway)
+              float halo = exp(-sunD * sunD * 1.45) * 0.24;
+              skyCol += uHaloColor * halo;
+
+              if (sunD < 1.02) {
+                float y = clamp(sunP.y * 0.5 + 0.5, 0.0, 1.0);
+                vec3 sunCol;
+                float alpha = 1.0 - smoothstep(0.955, 1.0, sunD);
+
+                if (uTheme > 2.5) {
+                  // Island Causeway coastal sunset orb
+                  vec3 topCol = vec3(1.0, 0.78, 0.44);
+                  vec3 midCol = vec3(0.98, 0.46, 0.44);
+                  vec3 botCol = vec3(0.86, 0.28, 0.56);
+                  sunCol = mix(botCol, midCol, smoothstep(0.0, 0.48, y));
+                  sunCol = mix(sunCol, topCol, smoothstep(0.45, 1.0, y));
+                  float stripeAlpha = 1.0;
+                  if (y < 0.46) {
+                    float stripeWave = fract(y * 16.0 - uTime * 0.04);
+                    float gapThickness = mix(0.38, 0.08, y / 0.46);
+                    stripeAlpha = step(gapThickness, stripeWave);
+                  }
+                  alpha *= stripeAlpha;
+                  sunCol *= 1.12;
+                } else if (uTheme > 1.5) {
+                  // Cloud Horizon radiant white-cyan glowing orb
+                  vec3 core = vec3(0.95, 0.99, 1.0);
+                  vec3 mid = vec3(0.45, 0.92, 1.0);
+                  vec3 rim = vec3(0.92, 0.45, 0.98);
+                  sunCol = mix(core, mid, smoothstep(0.18, 0.86, sunD));
+                  sunCol = mix(sunCol, rim, smoothstep(0.84, 1.0, sunD));
+                  sunCol *= 1.15;
                 } else {
                   // Neon City electric magenta to hot orange
                   vec3 topCol = vec3(0.98, 0.14, 0.74);
@@ -334,20 +454,43 @@ function UnifiedSynthwaveSky({
                   vec3 botCol = vec3(1.0, 0.68, 0.22);
                   sunCol = mix(botCol, midCol, smoothstep(0.0, 0.55, y));
                   sunCol = mix(sunCol, topCol, smoothstep(0.50, 1.0, y));
+                  float stripeAlpha = 1.0;
+                  if (y < 0.62) {
+                    float stripeWave = fract(y * 18.0 - uTime * 0.06);
+                    float gapThickness = mix(0.46, 0.10, y / 0.62);
+                    stripeAlpha = step(gapThickness, stripeWave);
+                  }
+                  alpha *= stripeAlpha;
+                  sunCol *= 1.1;
                 }
-                float stripeAlpha = 1.0;
-                if (y < 0.62) {
-                  float stripeWave = fract(y * 18.0 - uTime * 0.06);
-                  float gapThickness = mix(0.46, 0.10, y / 0.62);
-                  stripeAlpha = step(gapThickness, stripeWave);
-                }
-                alpha *= stripeAlpha;
-                sunCol *= 1.1;
-              }
 
-              skyCol = mix(skyCol, sunCol, clamp(alpha, 0.0, 1.0));
+                skyCol = mix(skyCol, sunCol, clamp(alpha * sunVis, 0.0, 1.0));
+              }
             }
           }
+
+          // 4) Dynamic weather: brooding procedural storm clouds, coastal fog veil & lightning sheet flash
+          if (uCloudCover > 0.01 && elev > -0.04) {
+            vec2 cloudUv = rayDir.xz / max(0.14, elev + 0.22);
+            cloudUv *= 1.15;
+            cloudUv.x += uTime * 0.045;
+            cloudUv.y -= uTime * 0.025;
+            float n = fbmClouds(cloudUv);
+            float cloudMask = smoothstep(0.48 - uCloudCover * 0.24, 0.78, n) * smoothstep(-0.02, 0.18, elev);
+            vec3 stormDarkCol = vec3(0.055, 0.07, 0.13);
+            vec3 stormRimCol = vec3(0.16, 0.20, 0.34) + vec3(0.55, 0.72, 1.0) * uLightningFlash * 0.95;
+            vec3 cloudCol = mix(stormDarkCol, stormRimCol, smoothstep(0.45, 0.85, n));
+            skyCol = mix(skyCol, cloudCol, clamp(cloudMask * uCloudCover * 0.92, 0.0, 0.94));
+          }
+
+          // Overcast storm darkening & misty coastal horizon fog band
+          skyCol *= (1.0 - uStormDarkness * 0.42);
+          float mistBand = (1.0 - smoothstep(0.0, 0.32, max(0.0, elev))) * uFogFactor;
+          vec3 mistCol = mix(vec3(0.14, 0.19, 0.30), vec3(0.24, 0.28, 0.40), 1.0 - uStormDarkness);
+          skyCol = mix(skyCol, mistCol, clamp(mistBand * 0.75, 0.0, 0.78));
+
+          // Lightning sheet illumination across upper clouds & horizon
+          skyCol += vec3(0.42, 0.58, 0.85) * uLightningFlash * (0.28 + 0.45 * smoothstep(0.0, 0.45, max(0.0, elev)));
 
           gl_FragColor = vec4(skyCol, 1.0);
         }
@@ -389,6 +532,12 @@ function UnifiedSynthwaveSky({
     const targetSunElev = params.sunBaseElev + grade * 0.72;
     material.uniforms.uSunElev.value +=
       (targetSunElev - material.uniforms.uSunElev.value) * damp;
+
+    const w = runtimeRef.current.weather.current;
+    material.uniforms.uCloudCover.value = w.cloudCover;
+    material.uniforms.uStormDarkness.value = w.stormDarkness;
+    material.uniforms.uLightningFlash.value = w.lightningFlash;
+    material.uniforms.uFogFactor.value = w.fogFactor;
   });
 
   return (
@@ -399,45 +548,196 @@ function UnifiedSynthwaveSky({
 }
 
 /**
- * Procedural 8-frond arching palm crown BufferGeometry (merged into one single-drawcall mesh
- * for InstancedMesh rendering — looks unmistakably like iconic synthwave palm trees).
+ * High-resolution alpha-cutout feathered coconut palm frond texture (256x512 RGBA).
+ * Renders a dark tropical silhouetted spine + 44 delicate curved pinnate leaflets with
+ * warm sunset-magenta backlit rim edges, matching the lush silhouette palms in the reference.
  */
-function createPalmCrownGeometry(): THREE.BufferGeometry {
-  const frondParts: THREE.BufferGeometry[] = [];
-  const frondCount = 8;
+function createPalmFrondTexture(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
 
-  for (let i = 0; i < frondCount; i++) {
-    const angle = (i / frondCount) * Math.PI * 2 + (i % 2) * 0.14;
-    const droop = i % 2 === 0 ? 0.36 : 0.56;
-    const length = i % 2 === 0 ? 2.15 : 1.75;
+  const cx = w * 0.5;
 
-    // 3 arched segments per frond tapering to a sharp tip
-    const seg1 = new THREE.BoxGeometry(0.32, 0.05, length * 0.42);
-    seg1.translate(0, 0.14, length * 0.21);
-    seg1.rotateX(-0.18 + droop * 0.25);
-    seg1.rotateY(angle);
-    frondParts.push(seg1);
-
-    const seg2 = new THREE.BoxGeometry(0.24, 0.045, length * 0.42);
-    seg2.translate(0, 0.02, length * 0.58);
-    seg2.rotateX(0.22 + droop * 0.55);
-    seg2.rotateY(angle);
-    frondParts.push(seg2);
-
-    const seg3 = new THREE.ConeGeometry(0.14, length * 0.38, 4);
-    seg3.rotateX(Math.PI / 2 + 0.58 + droop * 0.65);
-    seg3.translate(
-      Math.sin(angle) * length * 0.88,
-      -0.34 - droop * 0.35,
-      Math.cos(angle) * length * 0.88
-    );
-    frondParts.push(seg3);
+  // Central tapered frond spine (rachis)
+  ctx.strokeStyle = '#12051e';
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 16; i++) {
+    const t0 = i / 16;
+    const t1 = (i + 1) / 16;
+    ctx.lineWidth = Math.max(2, (1 - t0) * 8);
+    ctx.beginPath();
+    ctx.moveTo(cx, t0 * h);
+    ctx.lineTo(cx, t1 * h);
+    ctx.stroke();
   }
 
-  const merged = mergeGeometries(frondParts, false);
-  frondParts.forEach((g) => g.dispose());
-  merged.computeVertexNormals();
-  return merged;
+  // 24 pairs of gracefully curved feathered pinnate leaflets along both sides of the spine
+  const pairs = 24;
+  for (let i = 0; i < pairs; i++) {
+    const t = 0.06 + (i / (pairs - 1)) * 0.9;
+    const y = t * h;
+    // Envelope widest in the middle of the frond, tapering cleanly at base and tip
+    const env = Math.sin(Math.pow(t, 0.85) * Math.PI);
+    const leafLen = 28 + env * 94;
+    const droop = 18 + t * 28;
+    const leafW = 4.2 + env * 4.5;
+
+    for (const side of [-1, 1]) {
+      const tipX = cx + side * leafLen;
+      const tipY = y + droop;
+      const ctrlX = cx + side * leafLen * 0.58;
+      const ctrlY = y + droop * 0.18;
+
+      // Subtle warm sunset magenta-coral rim highlight on outer leaflet silhouette
+      ctx.strokeStyle = 'rgba(248, 56, 152, 0.52)';
+      ctx.lineWidth = leafW + 1.8;
+      ctx.beginPath();
+      ctx.moveTo(cx, y);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, tipX, tipY);
+      ctx.stroke();
+
+      // Deep dark tropical silhouette leaflet core
+      ctx.strokeStyle = '#07020e';
+      ctx.lineWidth = leafW + 0.4;
+      ctx.beginPath();
+      ctx.moveTo(cx, y);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, tipX, tipY);
+      ctx.stroke();
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Slender gracefully curved palm trunk geometry (unit height 0..1, bottom-pivoted at y=0,
+ * curving softly along +X so avenue palms lean naturally over the sunset boulevard).
+ */
+function createCurvedPalmTrunkGeometry(): THREE.BufferGeometry {
+  const segs = 7;
+  const radial = 7;
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+
+  for (let s = 0; s <= segs; s++) {
+    const t = s / segs;
+    const y = t;
+    // Natural graceful coastal palm curve toward the road
+    const cx = Math.pow(t, 1.65) * 0.18;
+    const radius = 0.21 * (1 - t * 0.56) + Math.sin(t * 28) * 0.008;
+    for (let r = 0; r <= radial; r++) {
+      const a = (r / radial) * Math.PI * 2;
+      const nx = Math.cos(a);
+      const nz = Math.sin(a);
+      positions.push(cx + nx * radius, y, nz * radius);
+      normals.push(nx, 0.1, nz);
+    }
+  }
+
+  const ringCols = radial + 1;
+  for (let s = 0; s < segs; s++) {
+    for (let r = 0; r < radial; r++) {
+      const a = s * ringCols + r;
+      const b = a + 1;
+      const c = (s + 1) * ringCols + r;
+      const d = c + 1;
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Lush 14-frond arching coconut palm crown BufferGeometry with UV-mapped feathered frond ribbons
+ * merged into one single-drawcall mesh for 60 fps InstancedMesh rendering.
+ */
+function createPalmCrownGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const frondCount = 14;
+  const steps = 4; // 4 arched quads per frond -> crisp drooping silhouette arc
+
+  for (let f = 0; f < frondCount; f++) {
+    const isUpperTier = f < 6;
+    const tierIdx = isUpperTier ? f : f - 6;
+    const tierTotal = isUpperTier ? 6 : 8;
+    const angle =
+      (tierIdx / tierTotal) * Math.PI * 2 + (isUpperTier ? 0.26 : 0.0) + Math.sin(f * 2.1) * 0.12;
+    const length = isUpperTier ? 2.85 + (f % 2) * 0.35 : 3.35 + (f % 3) * 0.32;
+    const halfWidth = isUpperTier ? 0.72 : 0.86;
+    const risePeak = isUpperTier ? 1.15 : 0.42;
+    const tipDrop = isUpperTier ? -0.42 : -1.58;
+    const bankRoll = (f % 2 === 0 ? 1 : -1) * 0.22;
+
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+    // Outward horizontal unit vector (dirX, 0, dirZ) and lateral perpendicular (latX, 0, latZ)
+    const dirX = sinA;
+    const dirZ = cosA;
+    const latX = cosA;
+    const latZ = -sinA;
+
+    const baseVert = positions.length / 3;
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const dist = t * length;
+      // Parabolic arch: rises gently out of crown then droops gracefully downward
+      const y = risePeak * Math.sin(t * Math.PI * 0.72) + tipDrop * t * t;
+      const wScale = 0.55 + Math.sin(t * Math.PI * 0.88) * 0.55;
+      const hw = halfWidth * wScale;
+
+      const cx = dirX * dist;
+      const cz = dirZ * dist;
+      // Gentle V-fold / roll along frond width so silhouette reads richly from every angle
+      const sideY = -Math.abs(hw) * 0.14;
+
+      // Left edge vertex
+      positions.push(cx - latX * hw, y + sideY - hw * bankRoll, cz - latZ * hw);
+      normals.push(0, 1, 0);
+      uvs.push(0, t);
+
+      // Right edge vertex
+      positions.push(cx + latX * hw, y + sideY + hw * bankRoll, cz + latZ * hw);
+      normals.push(0, 1, 0);
+      uvs.push(1, t);
+    }
+
+    for (let s = 0; s < steps; s++) {
+      const a = baseVert + s * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
 }
 
 /**
@@ -685,22 +985,27 @@ function updateSidewalkFromCenterCache(geo: THREE.BufferGeometry, side: -1 | 1):
   for (let i = 0; i <= STRIP_SEGMENTS; i++) {
     const cx = _cityCenterX[i];
     const cy = _cityCenterY[i];
+    const bank = _cityCenterBank[i];
+    const cb = Math.cos(bank);
+    const sb = Math.sin(bank);
     const z = STRIP_Z[i];
     const idx = i * 12;
 
-    // 0: Curb bottom
-    arr[idx + 0] = cx + curbInnerX;
-    arr[idx + 1] = cy - 0.03;
+    const edgeLiftY = curbInnerX * sb;
+
+    // 0: Curb bottom welded flush to banked road edge
+    arr[idx + 0] = cx + curbInnerX * cb;
+    arr[idx + 1] = cy + edgeLiftY - 0.03;
     arr[idx + 2] = z;
 
-    // 1: Curb top lip
-    arr[idx + 3] = cx + curbTopX;
-    arr[idx + 4] = cy + NEON_CITY_SIDEWALK_HEIGHT;
+    // 1: Curb top lip following banked road edge
+    arr[idx + 3] = cx + curbTopX * cb;
+    arr[idx + 4] = cy + curbTopX * sb + NEON_CITY_SIDEWALK_HEIGHT;
     arr[idx + 5] = z;
 
-    // 2: Outer edge of double-wide paved sidewalk (under building facades)
+    // 2: Outer edge of double-wide paved sidewalk (blends cleanly back to city grade)
     arr[idx + 6] = cx + pavedOuterX;
-    arr[idx + 7] = cy + NEON_CITY_SIDEWALK_HEIGHT;
+    arr[idx + 7] = cy + edgeLiftY * 0.28 + NEON_CITY_SIDEWALK_HEIGHT;
     arr[idx + 8] = z;
 
     // 3: Far outer city floor apron (zero gaps under or between skyscrapers)
@@ -1057,11 +1362,12 @@ function NeonCityScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<Wo
     sidewalkTextures.map.offset.y = swOffset;
     sidewalkTextures.emissiveMap.offset.y = swOffset;
 
-    // Sample road centerline ONCE for both left and right raised sidewalks
+    // Sample road centerline + 30° bank ONCE for both left and right raised sidewalks
     for (let i = 0; i <= STRIP_SEGMENTS; i++) {
+      const z = STRIP_Z[i];
       sampleRoadAtZ(
         dist,
-        STRIP_Z[i],
+        z,
         _sample,
         rt.elevationProfile,
         rt.workoutElapsedSec,
@@ -1069,6 +1375,7 @@ function NeonCityScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<Wo
       );
       _cityCenterX[i] = _sample.x;
       _cityCenterY[i] = _sample.y;
+      _cityCenterBank[i] = sampleRoadBankAtZ(dist, z, rt);
     }
     updateSidewalkFromCenterCache(sidewalkGeos.left, -1);
     updateSidewalkFromCenterCache(sidewalkGeos.right, 1);
@@ -1370,8 +1677,9 @@ function NeonCityScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<Wo
 }
 
 /**
- * Procedural Palm Grove level synthwave floor grid texture (deep plum-indigo base with
- * glowing magenta-rose & violet-cyan grid lines, matching Cloud Horizon's seamless floor feel).
+ * Procedural Palm Grove dark tropical coastal floor & twilight ocean shimmer texture.
+ * Replaces the old wireframe grid with a rich dark indigo-violet shoreline reflecting soft
+ * sunset magenta & coral glints along the distant coastal horizon.
  */
 function createPalmFloorTexture(
   repeatX: number,
@@ -1383,23 +1691,27 @@ function createPalmFloorTexture(
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#0b0520';
+  ctx.fillStyle = '#090418';
   ctx.fillRect(0, 0, 256, 256);
 
-  // Primary glowing magenta-rose grid cell border
-  ctx.strokeStyle = 'rgba(232, 62, 168, 0.72)';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(2, 2, 252, 252);
+  // Organic coastal sand/foliage & dark twilight water ripple bands
+  for (let y = 0; y < 256; y += 6) {
+    const wave = Math.sin(y * 0.21) * 0.5 + 0.5;
+    ctx.fillStyle =
+      y % 12 === 0
+        ? `rgba(180, 42, 128, ${0.06 + wave * 0.07})`
+        : `rgba(42, 24, 88, ${0.12 + wave * 0.08})`;
+    ctx.fillRect(0, y, 256, 3);
+  }
 
-  // Subtle violet-cyan sub-grid crosshairs
-  ctx.strokeStyle = 'rgba(110, 185, 255, 0.30)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(128, 0);
-  ctx.lineTo(128, 256);
-  ctx.moveTo(0, 128);
-  ctx.lineTo(256, 128);
-  ctx.stroke();
+  // Subtle scattered twilight sheen glints across the ocean horizon
+  for (let i = 0; i < 42; i++) {
+    const hx = ((i * 73.1) % 240) + 4;
+    const hy = ((i * 41.7) % 244) + 4;
+    const len = 10 + (i % 5) * 6;
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(255, 118, 178, 0.14)' : 'rgba(110, 170, 255, 0.09)';
+    ctx.fillRect(hx, hy, len, 2);
+  }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -1412,23 +1724,69 @@ function createPalmFloorTexture(
 }
 
 /**
- * Instanced Palm Grove: cyan & pink low-poly arched palm trees, 720m-wide level synthwave
- * ground grid floor flush with the road, wide-screen wireframe horizon cliffs spanning
- * 660m edge-to-edge, and magenta/cyan ground mist banks.
+ * Spiky tropical coastal grass & fern tuft geometry (10 slender arched blades fanned outward,
+ * bottom-pivoted at y=0) replacing low-poly boulders along the Palm Grove highway shoulders.
+ */
+function createTropicalScrubGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const bladeCount = 10;
+  for (let b = 0; b < bladeCount; b++) {
+    const a = (b / bladeCount) * Math.PI * 2 + (b % 2) * 0.25;
+    const h = 0.85 + (b % 3) * 0.38;
+    const reach = 0.55 + (b % 4) * 0.26;
+    const bw = 0.085 + (b % 2) * 0.035;
+    const dx = Math.cos(a);
+    const dz = Math.sin(a);
+    const px = -dz * bw;
+    const pz = dx * bw;
+    const base = positions.length / 3;
+    // Base left, base right, mid left, mid right, tapered tip
+    positions.push(
+      -px, 0, -pz,
+      px, 0, pz,
+      dx * reach * 0.45 - px * 0.6, h * 0.62, dz * reach * 0.45 - pz * 0.6,
+      dx * reach * 0.45 + px * 0.6, h * 0.62, dz * reach * 0.45 + pz * 0.6,
+      dx * reach, h * 0.92, dz * reach
+    );
+    indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2, base + 2, base + 3, base + 4);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Instanced Palm Grove Sunset Avenue (inspired by tropical synthwave coastal sunset):
+ * - Tall gracefully curved silhouetted palms with lush feathered pinnate fronds framing the highway
+ * - Spiky silhouetted tropical roadside grasses/ferns lining both shoulders
+ * - Deep dark twilight coastal floor & distant silhouetted mountain peaks (no wireframe, no gray washout)
+ * - Billowing sunset pink/coral cumulus cloud banks flanking left & right of the giant double moon
+ * - Wind-reactive palm crown sway synced with the Weather Control Panel
  */
 function PalmGroveScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<WorldRuntimeState> }) {
   const gl = useThree((s) => s.gl);
   const palmCount = PALM_GROVE_PALM_COUNT;
-  const gridHalfWidth = 360; // 720m wide level floor covering ultrawide screens edge-to-edge
-  const gridRepeatX = 120;
-  const gridRepeatY = 48;
-  const floorYOffset = -0.06; // Level with the road (polygonOffset prevents any Z-fighting)
+  const scrubCount = 96;
+  const sideCloudCount = 12;
+  const gridHalfWidth = 360;
+  const gridRepeatX = 34;
+  const gridRepeatY = 26;
+  const floorYOffset = -0.08;
 
   const trunkRef = useRef<THREE.InstancedMesh>(null);
   const crownRef = useRef<THREE.InstancedMesh>(null);
+  const scrubRef = useRef<THREE.InstancedMesh>(null);
+  const sideCloudRef = useRef<THREE.InstancedMesh>(null);
   const terrainGroupRef = useRef<THREE.Group>(null);
 
+  const palmTrunkGeo = useMemo(() => createCurvedPalmTrunkGeometry(), []);
   const palmCrownGeo = useMemo(() => createPalmCrownGeometry(), []);
+  const palmFrondTex = useMemo(() => createPalmFrondTexture(), []);
+  const scrubGeo = useMemo(() => createTropicalScrubGeometry(), []);
+  const sideCloudTex = useMemo(() => createCloudSpriteTexture(), []);
   const floorGeo = useMemo(
     () => buildLevelRibbonGeometry(gridHalfWidth, floorYOffset),
     [gridHalfWidth, floorYOffset]
@@ -1438,37 +1796,88 @@ function PalmGroveScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<W
     [gl, gridRepeatX, gridRepeatY]
   );
 
+  // Tall avenue palms framing both sides closely + occasional staggered background palms
   const palmSeeds = useMemo(() => {
     return Array.from({ length: palmCount }, (_, i) => {
       const side = i % 2 === 0 ? -1 : 1;
       const lane = Math.floor(i / 2);
-      const height = 4.6 + ((i * 1.45) % 2.8);
-      const latOffset = ROAD_HALF_WIDTH + 2.2 + ((i * 2.3) % 5.6);
-      const isCyan = (i + lane) % 2 === 0;
-      const lean = side * (0.14 + ((i * 0.04) % 0.16));
-      return { side, slotZ: lane * PALM_GROVE_LANE_STEP_M, height, latOffset, isCyan, lean };
+      const isOuterBg = lane % 5 === 3;
+      const height = isOuterBg
+        ? 8.0 + ((i * 1.9) % 3.2)
+        : 9.4 + ((i * 1.65) % 4.1);
+      const latOffset = isOuterBg
+        ? ROAD_HALF_WIDTH + 10.5 + ((i * 3.7) % 14.0)
+        : ROAD_HALF_WIDTH + 1.45 + ((i * 0.73) % 1.85);
+      // Curved trunks lean gently INWARD over the road avenue just like the reference image
+      const curveDir = isOuterBg ? side : -side;
+      const absLean = 0.045 + ((i * 0.025) % 0.085);
+      const crownScale = isOuterBg ? 1.15 : 1.32 + ((i * 0.14) % 0.34);
+      return {
+        side,
+        slotZ: lane * PALM_GROVE_LANE_STEP_M,
+        height,
+        latOffset,
+        absLean,
+        curveDir,
+        crownScale,
+        phase: i * 1.17,
+      };
     });
   }, [palmCount]);
 
-  // Wide-screen synthwave mountain cliff ridge geometry (660m x 320m, simplified 48x22 grid for 60fps)
+  // Spiky silhouetted roadside tropical coastal grasses & palm ferns lining both shoulders
+  const scrubSeeds = useMemo(() => {
+    return Array.from({ length: scrubCount }, (_, i) => {
+      const side = i % 2 === 0 ? -1 : 1;
+      const lane = Math.floor(i / 2);
+      return {
+        side,
+        slotZ: lane * 5.2 + (i % 3) * 1.6,
+        latOffset: ROAD_HALF_WIDTH + 0.75 + ((i * 1.43) % 7.5),
+        scaleX: 1.05 + ((i * 0.37) % 1.25),
+        scaleY: 0.78 + ((i * 0.31) % 1.15),
+        scaleZ: 1.05 + ((i * 0.33) % 1.2),
+        yaw: (i * 1.7) % (Math.PI * 2),
+      };
+    });
+  }, [scrubCount]);
+
+  // Billowing rose-magenta cumulus cloud sprites framing left & right wings around the giant double moon
+  const sideCloudSeeds = useMemo(() => {
+    return Array.from({ length: sideCloudCount }, (_, i) => {
+      const side = i % 2 === 0 ? -1 : 1;
+      const rank = Math.floor(i / 2);
+      return {
+        x: side * (56 + rank * 26 + (i % 3) * 12),
+        y: 12 + (rank % 3) * 11 + (i % 2) * 4,
+        z: -165 - rank * 16,
+        w: 68 + (i % 4) * 20,
+        h: 30 + (i % 3) * 9,
+        flip: side,
+        drift: 0.6 + (i % 4) * 0.35,
+      };
+    });
+  }, [sideCloudCount]);
+
+  // Solid dark coastal mountain silhouettes pushed back to the far horizon bay wings (zero wireframe)
   const mountainGeo = useMemo(() => {
-    const geo = new THREE.PlaneGeometry(PALM_GROVE_CLIFF_WIDTH, 320, 48, 22);
+    const geo = new THREE.PlaneGeometry(PALM_GROVE_CLIFF_WIDTH, 240, 52, 16);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i);
       const z = pos.getZ(i);
       const distFromRoad = Math.abs(x);
-      const mask = THREE.MathUtils.smoothstep(distFromRoad, 13.5, 32);
-      // Gradually heighten outer cliffs so wide/ultrawide edges stay framed with bold peaks
-      const outerBoost = 1.0 + THREE.MathUtils.smoothstep(distFromRoad, 40, 230) * 0.72;
+      // Keep coastal water vista wide open near the highway; rise into distant island peaks along far sides
+      const mask = THREE.MathUtils.smoothstep(distFromRoad, 56, 128);
+      const outerBoost = 0.8 + THREE.MathUtils.smoothstep(distFromRoad, 95, 280) * 0.9;
       const ridge =
-        (Math.abs(Math.sin(x * 0.055 + z * 0.036) * 16.5) +
-          Math.abs(Math.cos(x * 0.105 - z * 0.048) * 9.0) +
-          Math.sin(z * 0.024) * 4.5 +
-          3.2) *
+        (Math.abs(Math.sin(x * 0.044 + z * 0.025) * 12.0) +
+          Math.abs(Math.cos(x * 0.092 - z * 0.036) * 6.5) +
+          Math.sin(z * 0.018) * 2.5 +
+          1.8) *
         outerBoost;
-      pos.setY(i, mask * ridge - 1.6);
+      pos.setY(i, mask * ridge - 2.6);
     }
     geo.computeVertexNormals();
     return geo;
@@ -1477,28 +1886,25 @@ function PalmGroveScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<W
   useEffect(
     () => () => {
       mountainGeo.dispose();
+      palmTrunkGeo.dispose();
       palmCrownGeo.dispose();
+      palmFrondTex.dispose();
+      scrubGeo.dispose();
+      sideCloudTex.dispose();
       floorGeo.dispose();
       floorTex.dispose();
     },
-    [mountainGeo, palmCrownGeo, floorGeo, floorTex]
+    [mountainGeo, palmTrunkGeo, palmCrownGeo, palmFrondTex, scrubGeo, sideCloudTex, floorGeo, floorTex]
   );
 
-  useEffect(() => {
-    if (!crownRef.current) return;
-    for (let i = 0; i < palmCount; i++) {
-      _color.set(palmSeeds[i].isCyan ? '#00d8e8' : '#e63a9c');
-      crownRef.current.setColorAt(i, _color);
-    }
-    if (crownRef.current.instanceColor) crownRef.current.instanceColor.needsUpdate = true;
-  }, [palmCount, palmSeeds]);
-
-  useFrame(() => {
+  useFrame((state) => {
+    const t = state.clock.elapsedTime;
     const rt = runtimeRef.current;
     const dist = rt.distance;
     const span = (palmCount / 2) * PALM_GROVE_LANE_STEP_M;
+    const w = rt.weather.current;
 
-    // Scroll level synthwave grid floor forward toward cyclist at exact 1:1 physical speed
+    // Scroll coastal shoreline texture toward cyclist at exact 1:1 physical speed
     floorTex.offset.y = computeForwardScrollOffset(dist, gridRepeatY, ROAD_Z_SPAN);
     updateLevelRibbonFromRoad(floorGeo, rt, gridHalfWidth, floorYOffset);
 
@@ -1506,18 +1912,21 @@ function PalmGroveScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<W
       terrainGroupRef.current.rotation.x = rt.pitchAngle * 0.85;
     }
 
+    const planes = rt.frustumPlanes;
+    const useFrustum = rt.frustumReady;
+    const sceneryStride = rt.sceneryScale < 0.75 ? 2 : 1;
+
+    // 1) Tall curved silhouetted avenue palms + wind-reactive feathered frond crowns
     if (trunkRef.current && crownRef.current) {
-      const planes = rt.frustumPlanes;
-      const useFrustum = rt.frustumReady;
-      const sceneryStride = rt.sceneryScale < 0.75 ? 2 : 1;
       let visPalms = 0;
+      const windPush = w.windDirX * w.windStrength * 0.12;
 
       for (let i = 0; i < palmCount; i += sceneryStride) {
         const p = palmSeeds[i];
         const raw = (p.slotZ - dist) % span;
         const wrapped = raw < 0 ? raw + span : raw;
-        const z = 9 - wrapped;
-        if (z - 2.6 > rt.cameraZ) {
+        const z = 11 - wrapped;
+        if (z - 3.5 > rt.cameraZ) {
           rt.culledInstances += 1;
           continue;
         }
@@ -1529,31 +1938,45 @@ function PalmGroveScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<W
           rt.workoutElapsedSec,
           rt.freeRideTerrain
         );
+        const bank = sampleRoadBankAtZ(dist, z, rt);
+        const edgeBankY = p.side * ROAD_HALF_WIDTH * Math.sin(bank);
         const xBase = _sample.x + p.side * p.latOffset;
-        const cy = _sample.y + p.height * 0.5;
+        const yBase = _sample.y + edgeBankY * 0.42 - 0.14;
+        const cy = yBase + p.height * 0.5;
         if (
           useFrustum &&
-          !isAabbInFrustum(planes, xBase, cy, z, 3.0, p.height * 0.65 + 1.0, 3.0)
+          !isAabbInFrustum(planes, xBase, cy, z, 4.4, p.height * 0.65 + 2.2, 4.4)
         ) {
           rt.culledInstances += 1;
           continue;
         }
 
-        _dummy.position.set(xBase, _sample.y + p.height * 0.5 - 0.12, z);
-        _dummy.rotation.set(0, 0, -p.lean);
+        // Trunk curves naturally toward `p.curveDir` via Y-flip (keeps positive scale & outward normals)
+        _dummy.position.set(xBase, yBase, z);
+        _dummy.rotation.set(0, p.curveDir < 0 ? Math.PI : 0, -p.absLean);
         _dummy.scale.set(1, p.height, 1);
         _dummy.updateMatrix();
         trunkRef.current.setMatrixAt(visPalms, _dummy.matrix);
 
-        const topX = xBase + Math.sin(p.lean) * p.height * 0.55;
-        const topY = _sample.y + p.height - 0.04;
+        // Exact world-space tip of the curved unit trunk (local top at (0.18, 1.0, 0) scaled by height)
+        const cosL = Math.cos(p.absLean);
+        const sinL = Math.sin(p.absLean);
+        const tipXLocal = p.curveDir * (0.18 * cosL + p.height * sinL);
+        const tipYLocal = p.height * cosL - 0.18 * sinL;
+        const swayZ =
+          windPush +
+          Math.sin(t * (1.1 + w.windStrength * 2.2) + p.phase) *
+            (0.018 + w.windStrength * 0.085);
 
-        _dummy.position.set(topX, topY, z);
-        _dummy.rotation.set(0, i * 0.7, -p.lean * 0.45);
-        _dummy.scale.set(1.08, 1.08, 1.08);
+        _dummy.position.set(xBase + tipXLocal, yBase + tipYLocal - 0.08, z);
+        _dummy.rotation.set(
+          Math.sin(t * 0.9 + p.phase) * (0.015 + w.windStrength * 0.045),
+          i * 0.93,
+          -p.curveDir * p.absLean * 0.45 - swayZ
+        );
+        _dummy.scale.set(p.crownScale, p.crownScale, p.crownScale);
         _dummy.updateMatrix();
         crownRef.current.setMatrixAt(visPalms, _dummy.matrix);
-        crownRef.current.setColorAt(visPalms, p.isCyan ? _colCyanPalm : _colPinkPalm);
         visPalms += 1;
       }
 
@@ -1562,92 +1985,132 @@ function PalmGroveScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<W
       crownRef.current.count = visPalms;
       trunkRef.current.instanceMatrix.needsUpdate = true;
       crownRef.current.instanceMatrix.needsUpdate = true;
-      if (crownRef.current.instanceColor) {
-        crownRef.current.instanceColor.needsUpdate = true;
+    }
+
+    // 2) Silhouetted spiky tropical roadside grasses & coastal ferns framing the highway shoulders
+    if (scrubRef.current) {
+      const scrubSpan = (scrubCount / 2) * 5.2;
+      let visScrub = 0;
+      for (let i = 0; i < scrubCount; i += sceneryStride) {
+        const s = scrubSeeds[i];
+        const raw = (s.slotZ - dist) % scrubSpan;
+        const wrapped = raw < 0 ? raw + scrubSpan : raw;
+        const z = 8 - wrapped;
+        if (z - 2.0 > rt.cameraZ) continue;
+
+        sampleRoadAtZ(
+          dist,
+          z,
+          _sample,
+          rt.elevationProfile,
+          rt.workoutElapsedSec,
+          rt.freeRideTerrain
+        );
+        const bank = sampleRoadBankAtZ(dist, z, rt);
+        const edgeBankY = s.side * ROAD_HALF_WIDTH * Math.sin(bank);
+        const x = _sample.x + s.side * s.latOffset;
+        const y = _sample.y + edgeBankY * 0.48 - 0.12;
+        if (useFrustum && !isSphereInFrustum(planes, x, y + 0.6, z, 2.2)) {
+          rt.culledInstances += 1;
+          continue;
+        }
+
+        _dummy.position.set(x, y, z);
+        _dummy.rotation.set(0, s.yaw, 0);
+        _dummy.scale.set(s.scaleX, s.scaleY, s.scaleZ);
+        _dummy.updateMatrix();
+        scrubRef.current.setMatrixAt(visScrub, _dummy.matrix);
+        visScrub += 1;
       }
+      rt.drawnInstances += visScrub;
+      scrubRef.current.count = visScrub;
+      scrubRef.current.instanceMatrix.needsUpdate = true;
+    }
+
+    // 3) Flanking pink/coral sunset cumulus cloud sprites
+    if (sideCloudRef.current) {
+      const climbLift = rt.currentGrade * 95;
+      const stormFade = Math.max(0.15, 1 - w.cloudCover * 0.72);
+      for (let i = 0; i < sideCloudCount; i++) {
+        const c = sideCloudSeeds[i];
+        const driftX = Math.sin(t * 0.08 * c.drift + i) * 7.5;
+        _dummy.position.set(c.x + driftX, c.y + climbLift, c.z);
+        _dummy.rotation.set(0, 0, 0);
+        _dummy.scale.set(c.w * c.flip, c.h * stormFade, 1);
+        _dummy.updateMatrix();
+        sideCloudRef.current.setMatrixAt(i, _dummy.matrix);
+      }
+      sideCloudRef.current.count = sideCloudCount;
+      sideCloudRef.current.instanceMatrix.needsUpdate = true;
     }
   });
 
   return (
     <group>
-      {/* 720m-wide level synthwave floor ribbon flush with road elevation (Cloud Horizon style) */}
+      {/* Deep dark twilight coastal shoreline & sunset-shimmer ocean ribbon (unwashed dark tone) */}
       <mesh geometry={floorGeo} frustumCulled={false}>
-        <meshStandardMaterial
+        <meshBasicMaterial
           map={floorTex}
-          emissiveMap={floorTex}
-          emissive="#d642a8"
-          emissiveIntensity={0.62}
-          roughness={0.44}
-          metalness={0.48}
+          color="#ffffff"
           polygonOffset
           polygonOffsetFactor={2}
           polygonOffsetUnits={2}
         />
       </mesh>
 
-      {/* Solid dark wide-screen cliff silhouettes + wireframe ridges + mist tilted with climb */}
+      {/* Solid deep-plum silhouetted distant coastal mountain ridges (no wireframe, no gray glare) */}
       <group ref={terrainGroupRef}>
-        <mesh geometry={mountainGeo} position={[0, -0.5, -135]}>
-          <meshStandardMaterial
-            color="#120928"
-            roughness={0.88}
-            flatShading
-            polygonOffset
-            polygonOffsetFactor={1}
-            polygonOffsetUnits={1}
-          />
-        </mesh>
-        <mesh geometry={mountainGeo} position={[0, -0.42, -135]}>
-          <meshBasicMaterial
-            color="#9b42c4"
-            wireframe
-            transparent
-            opacity={0.44}
-            polygonOffset
-            polygonOffsetFactor={-1}
-            polygonOffsetUnits={-1}
-          />
-        </mesh>
-
-        {/* Wide cyan left & magenta right mist banks */}
-        <mesh position={[-76, 0.85, -125]} rotation={[-Math.PI / 2, 0, 0]}>
-          <planeGeometry args={[142, 280]} />
-          <meshBasicMaterial
-            color="#00b4d8"
-            transparent
-            opacity={0.14}
-            depthWrite={false}
-            blending={THREE.AdditiveBlending}
-          />
-        </mesh>
-        <mesh position={[76, 0.85, -125]} rotation={[-Math.PI / 2, 0, 0]}>
-          <planeGeometry args={[142, 280]} />
-          <meshBasicMaterial
-            color="#d9268a"
-            transparent
-            opacity={0.16}
-            depthWrite={false}
-            blending={THREE.AdditiveBlending}
-          />
+        <mesh geometry={mountainGeo} position={[0, -0.6, -182]}>
+          <meshBasicMaterial color="#120520" />
         </mesh>
       </group>
 
-      {/* Low-poly cyan & pink arched palm trees */}
-      <instancedMesh ref={trunkRef} args={[undefined, undefined, palmCount]} frustumCulled={false}>
-        <cylinderGeometry args={[0.1, 0.21, 1, 6]} />
-        <meshStandardMaterial color="#160a26" roughness={0.85} />
+      {/* Flanking billowing pink-coral cumulus sunset clouds (2 tris per sprite) */}
+      <instancedMesh
+        ref={sideCloudRef}
+        args={[undefined, undefined, sideCloudCount]}
+        frustumCulled={false}
+      >
+        <planeGeometry args={[1, 1]} />
+        <meshBasicMaterial
+          map={sideCloudTex}
+          color="#ff58a8"
+          transparent
+          opacity={0.74}
+          depthWrite={false}
+          fog={false}
+          side={THREE.DoubleSide}
+        />
       </instancedMesh>
+
+      {/* Spiky silhouetted tropical roadside grasses & coastal ferns */}
+      <instancedMesh
+        ref={scrubRef}
+        args={[scrubGeo, undefined, scrubCount]}
+        frustumCulled={false}
+      >
+        <meshBasicMaterial color="#180524" side={THREE.DoubleSide} />
+      </instancedMesh>
+
+      {/* Tall gracefully curved dark silhouetted coconut palm trunks */}
+      <instancedMesh
+        ref={trunkRef}
+        args={[palmTrunkGeo, undefined, palmCount]}
+        frustumCulled={false}
+      >
+        <meshBasicMaterial color="#0b0314" />
+      </instancedMesh>
+
+      {/* Lush feathered pinnate drooping palm frond crowns with sunset backlit magenta rim */}
       <instancedMesh
         ref={crownRef}
         args={[palmCrownGeo, undefined, palmCount]}
         frustumCulled={false}
       >
-        <meshStandardMaterial
-          color="#ffffff"
-          emissive="#3c2658"
-          emissiveIntensity={0.45}
-          roughness={0.55}
-          flatShading
+        <meshBasicMaterial
+          map={palmFrondTex}
+          alphaTest={0.38}
+          side={THREE.DoubleSide}
         />
       </instancedMesh>
     </group>
@@ -2381,30 +2844,37 @@ function buildEmbankmentProfileGeometry(side: -1 | 1): THREE.BufferGeometry {
 function updateEmbankmentFromCenterCache(geo: THREE.BufferGeometry, side: -1 | 1): void {
   const posAttr = geo.attributes.position as THREE.BufferAttribute;
   const arr = posAttr.array as Float32Array;
-  const innerX = side * (ROAD_HALF_WIDTH + 0.15);
-  const crestX = side * (ROAD_HALF_WIDTH + 1.45);
+  const innerX = side * (ROAD_HALF_WIDTH + 0.06);
+  const crestX = side * (ROAD_HALF_WIDTH + 1.42);
   const midSlopeX = side * (ROAD_HALF_WIDTH + 4.0);
   const toeX = side * CAUSEWAY_EMBANKMENT_TOE_X;
 
   for (let i = 0; i <= STRIP_SEGMENTS; i++) {
     const cx = _cityCenterX[i];
     const cy = _cityCenterY[i];
+    const bank = _cityCenterBank[i];
+    const cb = Math.cos(bank);
+    const sb = Math.sin(bank);
     const z = STRIP_Z[i];
     const idx = i * 12;
 
-    // 0: Road shoulder edge
-    arr[idx + 0] = cx + innerX;
-    arr[idx + 1] = cy - 0.01;
+    const innerY = cy + innerX * sb - 0.02;
+    const crestY = cy + crestX * sb - 0.1;
+    const midY = Math.min(crestY - 0.68, cy - CAUSEWAY_EMBANKMENT_DROP_M * 0.54);
+
+    // 0: Road shoulder edge welded flush to banked asphalt edge
+    arr[idx + 0] = cx + innerX * cb;
+    arr[idx + 1] = innerY;
     arr[idx + 2] = z;
 
-    // 1: Ballast/rail shoulder crest
-    arr[idx + 3] = cx + crestX;
-    arr[idx + 4] = cy - 0.09;
+    // 1: Ballast/rail shoulder crest banked cleanly with road shoulder
+    arr[idx + 3] = cx + crestX * cb;
+    arr[idx + 4] = crestY;
     arr[idx + 5] = z;
 
-    // 2: Mid stone armor slope
+    // 2: Mid stone armor slope descending into sea
     arr[idx + 6] = cx + midSlopeX;
-    arr[idx + 7] = cy - CAUSEWAY_EMBANKMENT_DROP_M * 0.54;
+    arr[idx + 7] = midY;
     arr[idx + 8] = z;
 
     // 3: Submerged stone embankment toe below tidal sea level
@@ -2452,14 +2922,157 @@ function CausewayEmbankmentScenery({
   const beaconMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const halligLiftRef = useRef(0);
 
-  const waterGeo = useMemo(
-    () => buildLevelRibbonGeometry(waterHalfWidth, -CAUSEWAY_EMBANKMENT_DROP_M),
-    [waterHalfWidth]
-  );
+  // Multi-column subdivided tidal water mesh so GPU wave shader forms real rolling 3D crests
+  const waterGeo = useMemo(() => {
+    const cols = 18;
+    const rows = STRIP_SEGMENTS;
+    const vertsPerRow = cols + 1;
+    const vertCount = (rows + 1) * vertsPerRow;
+    const positions = new Float32Array(vertCount * 3);
+    const uvs = new Float32Array(vertCount * 2);
+    const indices: number[] = [];
+
+    for (let r = 0; r <= rows; r++) {
+      const z = STRIP_Z[r];
+      const linearT = STRIP_LINEAR_T[r];
+      for (let c = 0; c <= cols; c++) {
+        const u = c / cols;
+        // Concentrate wave mesh columns closer to the causeway while still stretching ±360m
+        const signed = (u - 0.5) * 2;
+        const warpedX = Math.sign(signed) * Math.pow(Math.abs(signed), 1.65) * waterHalfWidth;
+        const vIdx = r * vertsPerRow + c;
+        positions[vIdx * 3 + 0] = warpedX;
+        positions[vIdx * 3 + 1] = -CAUSEWAY_EMBANKMENT_DROP_M;
+        positions[vIdx * 3 + 2] = z;
+        uvs[vIdx * 2 + 0] = u;
+        uvs[vIdx * 2 + 1] = linearT;
+
+        if (r < rows && c < cols) {
+          const a = vIdx;
+          const b = a + 1;
+          const d = a + vertsPerRow;
+          const e = d + 1;
+          indices.push(a, b, d, b, e, d);
+        }
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    return geo;
+  }, [waterHalfWidth]);
   const waterTex = useMemo(
     () => createWaddenWaterTexture(waterRepeatX, waterRepeatY, gl.capabilities.getMaxAnisotropy()),
     [gl, waterRepeatX, waterRepeatY]
   );
+  const waterMaterial = useMemo(() => {
+    return new THREE.ShaderMaterial({
+      fog: true,
+      polygonOffset: true,
+      polygonOffsetFactor: 3,
+      polygonOffsetUnits: 3,
+      uniforms: THREE.UniformsUtils.merge([
+        THREE.UniformsLib.fog,
+        {
+          uWaterMap: { value: waterTex },
+          uTime: { value: 0 },
+          uScrollY: { value: 0 },
+          uRepeatX: { value: waterRepeatX },
+          uRepeatY: { value: waterRepeatY },
+          uWaveAmp: { value: 0.18 },
+          uWindStrength: { value: 0.2 },
+          uWindDirX: { value: 0.5 },
+          uLightningFlash: { value: 0 },
+          uStormDarkness: { value: 0 },
+        },
+      ]),
+      vertexShader: `
+        uniform float uTime;
+        uniform float uWaveAmp;
+        uniform float uWindStrength;
+        uniform float uWindDirX;
+
+        varying vec2 vUv;
+        varying float vWaveCrest;
+        varying vec3 vWorldPos;
+        #include <fog_pars_vertex>
+
+        void main() {
+          vec3 pos = position;
+          float speed = 1.6 + uWindStrength * 2.4;
+          float dirX = uWindDirX >= 0.0 ? 1.0 : -1.0;
+
+          // Multi-directional Gerstner-inspired ocean swells crashing along the causeway
+          float w1 = sin(pos.x * 0.14 * dirX + pos.z * 0.075 - uTime * speed);
+          float w2 = sin(pos.x * 0.28 * dirX - pos.z * 0.14 - uTime * (speed * 1.35));
+          float w3 = cos(pos.x * 0.07 + pos.z * 0.21 + uTime * (speed * 0.85));
+
+          // Dampen wave lift right under the stone embankment toe so waves lap cleanly without clipping road
+          float edgeClear = smoothstep(5.5, 16.0, abs(pos.x));
+          float swell = (w1 * 0.55 + w2 * 0.30 + w3 * 0.15);
+          float lift = swell * (0.18 + uWaveAmp * 1.45) * edgeClear;
+          pos.y += lift;
+
+          vUv = uv;
+          vWaveCrest = clamp(swell * 0.5 + 0.5, 0.0, 1.0) * (0.25 + uWaveAmp * 0.75) * edgeClear;
+
+          vec4 worldPos = modelMatrix * vec4(pos, 1.0);
+          vWorldPos = worldPos.xyz;
+          vec4 mvPosition = viewMatrix * worldPos;
+          gl_Position = projectionMatrix * mvPosition;
+          #include <fog_vertex>
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D uWaterMap;
+        uniform float uTime;
+        uniform float uScrollY;
+        uniform float uRepeatX;
+        uniform float uRepeatY;
+        uniform float uWaveAmp;
+        uniform float uWindStrength;
+        uniform float uWindDirX;
+        uniform float uLightningFlash;
+        uniform float uStormDarkness;
+
+        varying vec2 vUv;
+        varying float vWaveCrest;
+        varying vec3 vWorldPos;
+        #include <fog_pars_fragment>
+
+        void main() {
+          float lateralDrift = uTime * uWindDirX * (0.04 + uWindStrength * 0.22);
+          vec2 uv1 = vec2(vUv.x * uRepeatX + lateralDrift, vUv.y * uRepeatY + uScrollY);
+          vec2 uv2 = vec2(vUv.x * uRepeatX * 0.65 - lateralDrift * 0.6, vUv.y * uRepeatY * 0.85 + uScrollY * 1.15);
+
+          vec3 texA = texture2D(uWaterMap, uv1).rgb;
+          vec3 texB = texture2D(uWaterMap, uv2).rgb;
+          vec3 deepCol = mix(vec3(0.025, 0.08, 0.16), vec3(0.05, 0.18, 0.28), vWaveCrest);
+          vec3 baseCol = mix(deepCol, (texA * 0.68 + texB * 0.32) * 1.18, 0.58);
+
+          // Animated wind-driven whitecap foam along wave crests & shoreline surge
+          float foamNoise = sin(vWorldPos.x * 0.55 + uTime * 3.1) * cos(vWorldPos.z * 0.38 - uTime * 2.4);
+          float whitecap = smoothstep(0.56, 0.92, vWaveCrest + foamNoise * 0.18 * uWaveAmp);
+          vec3 foamCol = mix(vec3(0.45, 0.86, 0.98), vec3(0.88, 0.96, 1.0), uWaveAmp);
+
+          // Grazing twilight/storm Fresnel reflection
+          vec3 viewDir = normalize(cameraPosition - vWorldPos);
+          float fresnel = pow(1.0 - clamp(viewDir.y, 0.0, 1.0), 3.0);
+          vec3 skyReflect = mix(vec3(0.42, 0.26, 0.44), vec3(0.14, 0.22, 0.36), uStormDarkness);
+          skyReflect += vec3(0.58, 0.78, 1.0) * uLightningFlash * 1.15;
+
+          vec3 col = baseCol * (1.0 - uStormDarkness * 0.32)
+            + foamCol * whitecap * (0.28 + uWaveAmp * 0.62)
+            + skyReflect * fresnel * 0.48;
+
+          gl_FragColor = vec4(col, 1.0);
+          #include <fog_fragment>
+        }
+      `,
+    });
+  }, [waterTex, waterRepeatX, waterRepeatY]);
   const embTextures = useMemo(
     () => createEmbankmentTexture(embankmentRepeatY, gl.capabilities.getMaxAnisotropy()),
     [gl, embankmentRepeatY]
@@ -2492,12 +3105,13 @@ function CausewayEmbankmentScenery({
     () => () => {
       waterGeo.dispose();
       waterTex.dispose();
+      waterMaterial.dispose();
       embTextures.map.dispose();
       embTextures.emissiveMap.dispose();
       embGeos.left.dispose();
       embGeos.right.dispose();
     },
-    [waterGeo, waterTex, embTextures, embGeos]
+    [waterGeo, waterTex, waterMaterial, embTextures, embGeos]
   );
 
   useEffect(() => {
@@ -2516,19 +3130,30 @@ function CausewayEmbankmentScenery({
     const t = state.clock.elapsedTime;
     const rt = runtimeRef.current;
     const dist = rt.distance;
+    const w = rt.weather.current;
 
-    // Scroll embankment stone & tidal water forward toward rider at exact 1:1 physical speed
+    // Scroll embankment stone & animated tidal waves forward toward rider at exact 1:1 speed
     const embOff = computeForwardScrollOffset(dist, embankmentRepeatY, ROAD_Z_SPAN);
     embTextures.map.offset.y = embOff;
     embTextures.emissiveMap.offset.y = embOff;
 
-    waterTex.offset.y = computeForwardScrollOffset(dist, waterRepeatY, ROAD_Z_SPAN);
-    // Gentle lateral North Sea tide ripple shimmer
-    waterTex.offset.x = Math.sin(t * 0.22) * 0.08;
+    waterMaterial.uniforms.uTime.value = t;
+    waterMaterial.uniforms.uScrollY.value = computeForwardScrollOffset(
+      dist,
+      waterRepeatY,
+      ROAD_Z_SPAN
+    );
+    waterMaterial.uniforms.uWaveAmp.value = w.waveAmplitude;
+    waterMaterial.uniforms.uWindStrength.value = w.windStrength;
+    waterMaterial.uniforms.uWindDirX.value = w.windDirX;
+    waterMaterial.uniforms.uLightningFlash.value = w.lightningFlash;
+    waterMaterial.uniforms.uStormDarkness.value = w.stormDarkness;
 
-    // Sample road centerline ONCE for both left & right sloped embankments + water ribbon
+    // Sample road centerline ONCE for both left & right sloped embankments + subdivided water ribbon
     const waterPos = waterGeo.attributes.position as THREE.BufferAttribute;
     const waterArr = waterPos.array as Float32Array;
+    const cols = 18;
+    const vertsPerRow = cols + 1;
     for (let i = 0; i <= STRIP_SEGMENTS; i++) {
       const z = STRIP_Z[i];
       sampleRoadAtZ(
@@ -2541,15 +3166,19 @@ function CausewayEmbankmentScenery({
       );
       _cityCenterX[i] = _sample.x;
       _cityCenterY[i] = _sample.y;
+      _cityCenterBank[i] = sampleRoadBankAtZ(dist, z, rt);
 
       const yWater = _sample.y - CAUSEWAY_EMBANKMENT_DROP_M;
-      const wIdx = i * 6;
-      waterArr[wIdx + 0] = _sample.x - waterHalfWidth;
-      waterArr[wIdx + 1] = yWater;
-      waterArr[wIdx + 2] = z;
-      waterArr[wIdx + 3] = _sample.x + waterHalfWidth;
-      waterArr[wIdx + 4] = yWater;
-      waterArr[wIdx + 5] = z;
+      const rowBase = i * vertsPerRow;
+      for (let c = 0; c <= cols; c++) {
+        const u = c / cols;
+        const signed = (u - 0.5) * 2;
+        const warpedX = Math.sign(signed) * Math.pow(Math.abs(signed), 1.65) * waterHalfWidth;
+        const vIdx = (rowBase + c) * 3;
+        waterArr[vIdx + 0] = _sample.x + warpedX;
+        waterArr[vIdx + 1] = yWater;
+        waterArr[vIdx + 2] = z;
+      }
     }
     waterPos.needsUpdate = true;
     updateEmbankmentFromCenterCache(embGeos.left, -1);
@@ -2651,15 +3280,17 @@ function CausewayEmbankmentScenery({
           rt.freeRideTerrain
         );
 
-        const bx = _sample.x + b.side * (ROAD_HALF_WIDTH + 1.25);
-        const by = _sample.y - 0.08;
+        const bBank = sampleRoadBankAtZ(dist, z, rt);
+        const shoulderLat = b.side * (ROAD_HALF_WIDTH + 1.2);
+        const bx = _sample.x + shoulderLat * Math.cos(bBank);
+        const by = _sample.y + shoulderLat * Math.sin(bBank) - 0.08;
         if (useFrustum && !isSphereInFrustum(planes, bx, by + 0.55, z, 1.1)) {
           rt.culledInstances += 1;
           continue;
         }
 
         _dummy.position.set(bx, by + 0.46, z);
-        _dummy.rotation.set(Math.atan(_sample.slopeY) * 0.6, 0, 0);
+        _dummy.rotation.set(Math.atan(_sample.slopeY) * 0.6, 0, bBank * 0.65);
         _dummy.scale.set(0.11, 0.92, 0.11);
         _dummy.updateMatrix();
         bollardPostRef.current.setMatrixAt(visBollards, _dummy.matrix);
@@ -2699,20 +3330,8 @@ function CausewayEmbankmentScenery({
 
   return (
     <group>
-      {/* Endless 720m-wide shimmering Wadden Sea tidal water on both sides of the embankment */}
-      <mesh geometry={waterGeo} frustumCulled={false}>
-        <meshStandardMaterial
-          map={waterTex}
-          emissiveMap={waterTex}
-          emissive="#1e92c8"
-          emissiveIntensity={0.62}
-          roughness={0.28}
-          metalness={0.65}
-          polygonOffset
-          polygonOffsetFactor={3}
-          polygonOffsetUnits={3}
-        />
-      </mesh>
+      {/* Endless 720m-wide animated Wadden Sea ocean with wind-driven rolling waves & whitecaps */}
+      <mesh geometry={waterGeo} material={waterMaterial} frustumCulled={false} />
 
       {/* Left & Right Raised Sloped Basalt Stone Embankment Walls (2 draw calls total) */}
       <mesh geometry={embGeos.left} frustumCulled={false}>

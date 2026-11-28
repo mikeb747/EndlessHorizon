@@ -18,6 +18,7 @@ import {
 } from '../recording/gpsRoutes';
 import { SceneryDisplayId } from '../recording/types';
 import { CadenceMatcherState, createCadenceMatcherState } from './cadenceMatcher';
+import { createWeatherRuntimeState, WeatherRuntimeState } from './weatherSystem';
 
 export const ROAD_WIDTH = 7.4;
 export const ROAD_HALF_WIDTH = ROAD_WIDTH / 2;
@@ -28,10 +29,12 @@ export const ROAD_Z_FAR = -265;
 export const ROAD_Z_SPAN = ROAD_Z_NEAR - ROAD_Z_FAR; // 272.5 m
 /** Adaptive non-linear LOD segment count (denser near camera, coarser toward horizon for 60fps). */
 export const ROAD_SEGMENTS = 56;
-/** Pre-allocated forward curve LUT resolution for GPS Art in-game corners (zero per-frame GC). */
-export const CURVE_LUT_SAMPLES = 65;
-/** Max visual heading sweep toward horizon (~51.5 deg) so 180-deg GPS hairpins stay sharp & playable. */
-export const MAX_VISIBLE_HEADING_RAD = 0.9;
+/** Pre-allocated forward curve LUT resolution for GPS Art & F1 in-game corners (zero per-frame GC). */
+export const CURVE_LUT_SAMPLES = 96;
+/** Max visual heading sweep toward horizon (~73.3 deg) so tight Fairmont-style hairpins bend sharply without folding. */
+export const MAX_VISIBLE_HEADING_RAD = 1.28;
+/** Maximum road banking roll angle on tight hairpins: exact 30 degrees (Math.PI / 6 rad). */
+export const MAX_BANK_ANGLE_RAD = Math.PI / 6;
 
 /** Camera depth-buffer precision planes (higher near improves 24-bit depth precision ~4.5x). */
 export const WORLD_CAMERA_NEAR = 0.45;
@@ -338,16 +341,36 @@ export function setActiveRoadCurveSource(rt: WorldRuntimeState | null): void {
   _activeRoadCurveSource = rt;
 }
 
+const _bankSmoothScratch = new Float32Array(CURVE_LUT_SAMPLES);
+
 /**
- * Integrate bounded GPS Art route curvature into the pre-allocated road curve LUT
+ * Compute road cross-slope banking roll angle (radians) for a given corner curvature.
+ * Positive curvature = RIGHT turn (+X ahead) -> NEGATIVE Z-roll so the LEFT (outer) edge rises
+ * and the RIGHT (inner) edge dips, tilting the road normal INTO the turn (up to exact 30° = Math.PI/6).
+ * Negative curvature = LEFT turn (-X ahead) -> POSITIVE Z-roll so the RIGHT (outer) edge rises.
+ */
+export function computeRoadBankAngle(curvature: number): number {
+  if (!Number.isFinite(curvature)) return 0;
+  const absK = Math.abs(curvature);
+  if (absK < 1e-4) return 0;
+  // C1-smooth Hermite smoothstep (zero slope at both 0° and 30°) prevents banking kinks & waviness
+  const t = Math.min(1, absK / 0.072);
+  const shaped = t * t * (3 - 2 * t);
+  const mag = MAX_BANK_ANGLE_RAD * shaped;
+  return curvature > 0 ? -mag : mag;
+}
+
+/**
+ * Integrate bounded GPS Art / F1 route curvature into the pre-allocated road curve & banking LUTs
  * from local Z = 0 forward to ROAD_Z_FAR and backward to ROAD_Z_NEAR.
- * Tight 180° GPS hairpins are smoothly bounded via tanh into dramatic, playable 3D bends.
+ * Tight 180° Fairmont-style hairpins carve sharply with up to 30° banking while remaining non-folding.
  */
 export function updateRoadCurveLut(rt: WorldRuntimeState): void {
   const route = rt.gpsRoute;
   if (!route) {
     rt.curveLutReady = false;
     rt.currentCurvature = 0;
+    rt.curveLutBank.fill(0);
     return;
   }
 
@@ -369,6 +392,7 @@ export function updateRoadCurveLut(rt: WorldRuntimeState): void {
     const z = ROAD_Z_NEAR - i * dz;
     const ahead = -z; // >= 0
     const ds = ahead - prevAhead;
+    const kSample = sampleCompiledRouteCurvature(route, rt.distance + ahead);
     if (ds > 0) {
       const k = sampleCompiledRouteCurvature(route, rt.distance + prevAhead + ds * 0.5);
       theta += k * ds;
@@ -381,6 +405,7 @@ export function updateRoadCurveLut(rt: WorldRuntimeState): void {
     }
     rt.curveLutX[i] = x;
     rt.curveLutSlopeX[i] = prevSlope;
+    rt.curveLutBank[i] = computeRoadBankAngle(kSample);
   }
 
   // Backward integration from z = 0 toward ROAD_Z_NEAR (+7.5m behind rider)
@@ -393,8 +418,9 @@ export function updateRoadCurveLut(rt: WorldRuntimeState): void {
     const z = ROAD_Z_NEAR - i * dz;
     const behind = Math.max(0, z);
     const ds = behind - prevBehind;
+    const kSample = sampleCompiledRouteCurvature(route, rt.distance - behind);
     if (ds > 0) {
-      const k = sampleCompiledRouteCurvature(route, Math.max(0, rt.distance - prevBehind - ds * 0.5));
+      const k = sampleCompiledRouteCurvature(route, rt.distance - prevBehind - ds * 0.5);
       theta -= k * ds;
       const clampedHeading =
         MAX_VISIBLE_HEADING_RAD * Math.tanh(theta / MAX_VISIBLE_HEADING_RAD);
@@ -405,11 +431,51 @@ export function updateRoadCurveLut(rt: WorldRuntimeState): void {
     }
     rt.curveLutX[i] = x;
     rt.curveLutSlopeX[i] = prevSlope;
+    rt.curveLutBank[i] = computeRoadBankAngle(kSample);
   }
 
-  // Look slightly ahead (+8m) so cyclist lean anticipates the corner cleanly
-  rt.currentCurvature = sampleCompiledRouteCurvature(route, rt.distance + 8);
+  // 10-pass zero-allocation spatial Gaussian smooth on road bank angles (~19m transition envelope)
+  // so banked corner entries, apexes, and exits form a glass-smooth ribbon with zero waviness.
+  const bankLut = rt.curveLutBank;
+  for (let pass = 0; pass < 10; pass++) {
+    _bankSmoothScratch[0] = bankLut[0] * 0.75 + bankLut[1] * 0.25;
+    for (let i = 1; i < n - 1; i++) {
+      _bankSmoothScratch[i] =
+        bankLut[i - 1] * 0.25 + bankLut[i] * 0.5 + bankLut[i + 1] * 0.25;
+    }
+    _bankSmoothScratch[n - 1] = bankLut[n - 2] * 0.25 + bankLut[n - 1] * 0.75;
+    bankLut.set(_bankSmoothScratch);
+  }
+
+  // Look slightly ahead (+6m) so cyclist lean anticipates the hairpin apex crisply
+  rt.currentCurvature = sampleCompiledRouteCurvature(route, rt.distance + 6);
   rt.curveLutReady = true;
+}
+
+/**
+ * Sample road banking roll angle (radians, ±Math.PI/6 = ±30° max) at local Z.
+ * Works for both GPS/F1 routes (via curveLutBank) and the classic Ura-shima default spline.
+ */
+export function sampleRoadBankAtZ(
+  worldDistance: number,
+  localZ: number,
+  curveSource?: WorldRuntimeState | null
+): number {
+  const activeCurve = curveSource !== undefined ? curveSource : _activeRoadCurveSource;
+  if (activeCurve && activeCurve.curveLutReady) {
+    const lutBank = activeCurve.curveLutBank;
+    const maxIdx = lutBank.length - 1;
+    const t = Math.max(0, Math.min(1, (ROAD_Z_NEAR - localZ) / ROAD_Z_SPAN));
+    const f = t * maxIdx;
+    const i0 = Math.floor(f);
+    const i1 = Math.min(maxIdx, i0 + 1);
+    const frac = f - i0;
+    return lutBank[i0] + (lutBank[i1] - lutBank[i0]) * frac;
+  }
+  // Gentle subtle banking on the classic Ura-shima spline
+  const s = worldDistance - localZ;
+  const k = getRoadCurvatureAt(s) * 0.12;
+  return computeRoadBankAngle(k);
 }
 
 /**
@@ -494,7 +560,7 @@ export function computeCornerLeanAngle(
 ): number {
   if (speedMps <= 0.5 || !Number.isFinite(curvature)) return 0;
   const maxLean = isGpsRoute ? 0.28 : 0.22;
-  const scaled = isGpsRoute ? curvature * 14.5 : curvature;
+  const scaled = isGpsRoute ? curvature * 10.5 : curvature;
   const clamped = Math.max(-maxLean, Math.min(maxLean, scaled));
   return -clamped;
 }
@@ -515,7 +581,8 @@ export interface WorldRuntimeState {
   edgeFlash: number; // 0..1 extra emissive boost on step start
   intensityNorm: number; // 0..1 normalized zone intensity (higher in Z5+)
   zoneNumber: number; // active Coggan zone 1..7 (used to gate & accelerate speed lines)
-  leanAngle: number; // bike roll angle in radians
+  leanAngle: number; // rider relative body roll angle in radians
+  currentBankAngle: number; // smoothed road deck banking angle at cyclist (radians, ±30° max)
   lastPulseCount: number;
   // Workout-driven or Free Ride undulating elevation & finish pass state
   elevationProfile: WorkoutElevationProfile | null;
@@ -524,15 +591,18 @@ export interface WorldRuntimeState {
   lastStoreElapsed: number;
   subSecAccum: number;
   workoutDurationSec: number;
-  currentGrade: number; // smoothed rise/run gradient (-0.14..0.20)
+  currentGrade: number; // smoothed rise/run gradient (-0.14..0.32)
   pitchAngle: number; // atan(currentGrade) radians
   finishPassDist: number; // meters past the finish line during post-completion coast
-  // GPS Art route corner LUT (pre-allocated once, updated per frame in SceneDriver)
+  // GPS Art / F1 route corner & 30° banking LUT (pre-allocated once, updated per frame in SceneDriver)
   gpsRoute: CompiledGpsRoute | null;
   curveLutReady: boolean;
   curveLutX: Float32Array;
   curveLutSlopeX: Float32Array;
+  curveLutBank: Float32Array;
   currentCurvature: number;
+  // Dynamic in-game weather cycle runtime state (zero per-frame allocations)
+  weather: WeatherRuntimeState;
   // Shared per-frame camera frustum planes (6 planes * 4 floats) & live culling telemetry
   frustumPlanes: Float32Array;
   frustumReady: boolean;
@@ -567,6 +637,7 @@ export function createWorldRuntime(): WorldRuntimeState {
     intensityNorm: 0.25,
     zoneNumber: 2,
     leanAngle: 0,
+    currentBankAngle: 0,
     lastPulseCount: 0,
     elevationProfile: null,
     freeRideTerrain: null,
@@ -581,7 +652,9 @@ export function createWorldRuntime(): WorldRuntimeState {
     curveLutReady: false,
     curveLutX: new Float32Array(CURVE_LUT_SAMPLES),
     curveLutSlopeX: new Float32Array(CURVE_LUT_SAMPLES),
+    curveLutBank: new Float32Array(CURVE_LUT_SAMPLES),
     currentCurvature: 0,
+    weather: createWeatherRuntimeState(),
     frustumPlanes: new Float32Array(24),
     frustumReady: false,
     cameraZ: 4.7,

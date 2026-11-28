@@ -1,18 +1,22 @@
 /**
- * GPS Art Route Engine & In-Game Corner Curvature Mapper.
+ * GPS Art Route Engine, F1 Circuit Profiles & In-Game Corner Curvature Mapper.
  *
- * Maps any normalized 2D line drawing (such as the Single-Line Bike or a user-uploaded
- * drawing) onto a conformal 1:1 GPS trajectory centered at Ura-shima, Japan so Strava
- * plots reproduce the exact line drawing 1:1 without distortion.
+ * Organizes routes into 3 categories:
+ * 1. Real World Routes (Ura-shima Loop)
+ * 2. GPS Line Art (Single-Line Bike + 12 built-in line drawings + Custom Upload)
+ * 3. F1 Tracks (Monaco w/ Fairmont Hairpin, Spa, Suzuka, Silverstone, Monza)
  *
- * Simultaneously computes a bounded, smooth in-game 3D corner curvature profile so:
- * - Straight lines on the drawing appear straight in 3D
- * - Sweeping arcs curve smoothly left/right in 3D with cyclist banking lean
- * - Tight 180° hairpins / micro-loops become thrilling, playable sharp bends in 3D
- *   while the recorded GPS coordinates still trace the exact 1:1 tight drawing.
+ * Maps normalized 2D polylines onto a conformal 1:1 GPS trajectory centered at Ura-shima,
+ * Japan so Strava plots reproduce the drawing or F1 circuit 1:1 without distortion.
+ *
+ * Simultaneously computes a sharp, bounded in-game 3D corner curvature profile capable of
+ * tight Monaco Fairmont-Hairpin-style bends (up to ~11.4 m radius with 30° banking) so
+ * extreme tight turns in GPS Line Art and F1 Tracks feel thrilling and authentic in 3D.
  */
 
 import { BIKE_LINE_ART_POINTS } from './bikeLineArtPath';
+import { F1_TRACK_ROUTES, F1TrackId } from './f1TracksCatalog';
+import { BUILT_IN_LINE_ART_ROUTES, BuiltInLineArtId } from './gpsLineArtCatalog';
 import type { NormalizedPoint } from './lineArtTracer';
 import {
   sampleUrashimaGps,
@@ -21,31 +25,111 @@ import {
   VirtualGpsPoint,
 } from './virtualGps';
 
-export type GpsRoutePresetId = 'urashima-loop' | 'bike-line-art' | 'custom-drawing';
+export type GpsRouteCategory = 'real-world' | 'gps-line-art' | 'f1-tracks';
+
+export type GpsRoutePresetId =
+  | 'urashima-loop'
+  | BuiltInLineArtId
+  | 'custom-drawing'
+  | F1TrackId;
+
+export interface GpsRouteCategoryMeta {
+  id: GpsRouteCategory;
+  name: string;
+  subtitle: string;
+}
+
+export const GPS_ROUTE_CATEGORIES: readonly GpsRouteCategoryMeta[] = [
+  {
+    id: 'real-world',
+    name: 'Real World Routes',
+    subtitle: 'Coastal circuits & scenic real-world loops',
+  },
+  {
+    id: 'gps-line-art',
+    name: 'GPS Line Art',
+    subtitle: '1:1 single-line drawings & custom uploads',
+  },
+  {
+    id: 'f1-tracks',
+    name: 'F1 Tracks',
+    subtitle: 'Iconic Grand Prix circuits with 30° banked hairpins',
+  },
+];
 
 export interface GpsRoutePresetMeta {
   id: GpsRoutePresetId;
+  category: GpsRouteCategory;
   name: string;
   subtitle: string;
+  /** Optional authentic lap distance in km (used for F1 circuits & Real World routes) */
+  defaultLapKm?: number;
 }
 
 export const GPS_ROUTE_PRESETS: readonly GpsRoutePresetMeta[] = [
   {
     id: 'urashima-loop',
+    category: 'real-world',
     name: 'Ura-shima Loop',
     subtitle: 'Classic smooth island coastal circuit (~4.4 km laps)',
+    defaultLapKm: 4.4,
   },
-  {
-    id: 'bike-line-art',
-    name: 'Single-Line Bike (GPS Art)',
-    subtitle: '1:1 GPS plot of the single-line bicycle drawing with matching in-game corners',
-  },
+  ...BUILT_IN_LINE_ART_ROUTES.map(
+    (art): GpsRoutePresetMeta => ({
+      id: art.id,
+      category: 'gps-line-art',
+      name: art.name,
+      subtitle: art.subtitle,
+    })
+  ),
   {
     id: 'custom-drawing',
+    category: 'gps-line-art',
     name: 'Custom Line Drawing',
     subtitle: 'Upload any black-on-white line drawing to ride & plot 1:1 on Strava',
   },
+  ...F1_TRACK_ROUTES.map(
+    (track): GpsRoutePresetMeta => ({
+      id: track.id,
+      category: 'f1-tracks',
+      name: track.name,
+      subtitle: track.subtitle,
+      defaultLapKm: track.lapDistanceKm,
+    })
+  ),
 ];
+
+const PRESET_ID_SET = new Set<string>(GPS_ROUTE_PRESETS.map((p) => p.id));
+
+export function isValidGpsRoutePresetId(value: unknown): value is GpsRoutePresetId {
+  return typeof value === 'string' && PRESET_ID_SET.has(value);
+}
+
+export function getGpsRouteCategory(id: GpsRoutePresetId): GpsRouteCategory {
+  const found = GPS_ROUTE_PRESETS.find((p) => p.id === id);
+  return found ? found.category : 'gps-line-art';
+}
+
+export function getGpsRoutePresetsByCategory(
+  category: GpsRouteCategory
+): readonly GpsRoutePresetMeta[] {
+  return GPS_ROUTE_PRESETS.filter((p) => p.category === category);
+}
+
+export function getGpsRoutePreviewPoints(
+  presetId: GpsRoutePresetId,
+  customPoints?: readonly NormalizedPoint[]
+): readonly NormalizedPoint[] | null {
+  if (presetId === 'urashima-loop') return null;
+  if (presetId === 'custom-drawing') {
+    return customPoints && customPoints.length >= 2 ? customPoints : null;
+  }
+  const lineArt = BUILT_IN_LINE_ART_ROUTES.find((r) => r.id === presetId);
+  if (lineArt) return lineArt.points;
+  const f1 = F1_TRACK_ROUTES.find((t) => t.id === presetId);
+  if (f1) return f1.points;
+  return null;
+}
 
 const METERS_PER_DEG_LAT = 111320;
 const METERS_PER_DEG_LON =
@@ -53,18 +137,19 @@ const METERS_PER_DEG_LON =
 
 /**
  * Maximum playable in-game 3D road curvature (rad/m).
- * 0.024 rad/m ≈ 42 m minimum playable visual corner radius so 180° tiny-radius bends
- * in the GPS drawing feel like sharp, exhilarating corners in 3D without folding the road.
+ * 0.088 rad/m ≈ 11.4 m minimum corner radius (Monaco Fairmont Hairpin tightness) so
+ * extreme 180° turns in GPS Line Art and F1 circuits carve dramatically with 30° banking
+ * while staying smooth and non-folding in 3D.
  */
-export const MAX_IN_GAME_CURVATURE = 0.024;
+export const MAX_IN_GAME_CURVATURE = 0.088;
 
-const CURVATURE_LUT_SAMPLES = 768;
+const CURVATURE_LUT_SAMPLES = 1280;
 
 export interface CompiledGpsRoute {
   id: GpsRoutePresetId;
   name: string;
   closedLoop: boolean;
-  /** Target physical arc length of one full pass of the drawing (meters) */
+  /** Target physical arc length of one full pass of the drawing or circuit lap (meters) */
   totalLengthM: number;
   /** Normalized East/North points scaled to physical meters centered around (0, 0) */
   eastM: Float64Array;
@@ -91,7 +176,7 @@ function wrapAngleDelta(delta: number): number {
 
 /**
  * Compile a normalized 2D polyline (East = +X, North = +Y) into an arc-length-parameterized
- * 1:1 conformal GPS route + precomputed bounded in-game 3D corner curvature LUT.
+ * 1:1 conformal GPS route + precomputed tight in-game 3D corner curvature LUT.
  */
 export function compileGpsRoute(
   id: GpsRoutePresetId,
@@ -160,7 +245,9 @@ export function compileGpsRoute(
 
   // Helper to sample physical (eastM, northM) by binary search on cumDistM
   const sampleXY = (distM: number): [number, number] => {
-    const d = Math.max(0, Math.min(safeTargetM, distM));
+    const d = closedLoop
+      ? ((distM % safeTargetM) + safeTargetM) % safeTargetM
+      : Math.max(0, Math.min(safeTargetM, distM));
     let lo = 0;
     let hi = n - 1;
     while (hi - lo > 1) {
@@ -176,17 +263,18 @@ export function compileGpsRoute(
     ];
   };
 
-  // Precompute signed curvature LUT along arc length
+  // Precompute signed curvature LUT along arc length with a tight window so Fairmont-Hairpin
+  // apexes and tight single-line loops stay razor-sharp in 3D.
   // Sign convention: + = RIGHT turn (road bends +X), - = LEFT turn (road bends -X)
   const rawCurvatureLut = new Float32Array(CURVATURE_LUT_SAMPLES);
   const curvatureLut = new Float32Array(CURVATURE_LUT_SAMPLES);
-  const windowM = Math.max(10, Math.min(28, safeTargetM * 0.0022));
+  const windowM = Math.max(5.5, Math.min(14, safeTargetM * 0.0012));
 
   for (let i = 0; i < CURVATURE_LUT_SAMPLES; i++) {
     const s = (i / (CURVATURE_LUT_SAMPLES - 1)) * safeTargetM;
-    const sBack = Math.max(0, s - windowM);
+    const sBack = closedLoop ? s - windowM : Math.max(0, s - windowM);
     const sMid = s;
-    const sFwd = Math.min(safeTargetM, s + windowM);
+    const sFwd = closedLoop ? s + windowM : Math.min(safeTargetM, s + windowM);
 
     const [x0, y0] = sampleXY(sBack);
     const [x1, y1] = sampleXY(sMid);
@@ -199,29 +287,40 @@ export function compileGpsRoute(
     const l1 = Math.hypot(dx1, dy1);
     const l2 = Math.hypot(dx2, dy2);
 
-    if (l1 > 0.5 && l2 > 0.5) {
+    if (l1 > 0.35 && l2 > 0.35) {
       const th1 = Math.atan2(dy1, dx1);
       const th2 = Math.atan2(dy2, dx2);
       // In East/North coords, positive dTheta = LEFT turn; negate so +curvature = RIGHT turn (+X in 3D)
       const dTheta = wrapAngleDelta(th2 - th1);
       const span = 0.5 * (l1 + l2);
-      const rawK = -dTheta / Math.max(1, span);
+      const rawK = -dTheta / Math.max(0.75, span);
       rawCurvatureLut[i] = rawK;
     }
   }
 
-  // Smooth the curvature LUT with a 5-tap Gaussian kernel, then soft-saturate tight 180° hairpins
-  // via tanh so tiny-radius GPS bends become crisp, dramatic, playable sharp bends in 3D.
-  for (let i = 0; i < CURVATURE_LUT_SAMPLES; i++) {
-    const kM2 = rawCurvatureLut[Math.max(0, i - 2)];
-    const kM1 = rawCurvatureLut[Math.max(0, i - 1)];
-    const k0 = rawCurvatureLut[i];
-    const kP1 = rawCurvatureLut[Math.min(CURVATURE_LUT_SAMPLES - 1, i + 1)];
-    const kP2 = rawCurvatureLut[Math.min(CURVATURE_LUT_SAMPLES - 1, i + 2)];
-    const smoothed = kM2 * 0.1 + kM1 * 0.22 + k0 * 0.36 + kP1 * 0.22 + kP2 * 0.1;
+  // 3-pass [0.25, 0.5, 0.25] binomial smoothing removes discrete polyline vertex kinks
+  // that otherwise ripple into banked road sections, while keeping tight Fairmont hairpins sharp.
+  const smoothA = new Float32Array(rawCurvatureLut);
+  const smoothB = new Float32Array(CURVATURE_LUT_SAMPLES);
+  let src = smoothA;
+  let dst = smoothB;
+  for (let pass = 0; pass < 3; pass++) {
+    for (let i = 0; i < CURVATURE_LUT_SAMPLES; i++) {
+      const prevIdx = closedLoop
+        ? (i - 1 + CURVATURE_LUT_SAMPLES) % CURVATURE_LUT_SAMPLES
+        : Math.max(0, i - 1);
+      const nextIdx = closedLoop
+        ? (i + 1) % CURVATURE_LUT_SAMPLES
+        : Math.min(CURVATURE_LUT_SAMPLES - 1, i + 1);
+      dst[i] = src[prevIdx] * 0.25 + src[i] * 0.5 + src[nextIdx] * 0.25;
+    }
+    const tmp = src;
+    src = dst;
+    dst = tmp;
+  }
 
-    // Gentle amplification on medium curves, smooth hyperbolic clamp on tight 180° hairpins
-    const amplified = smoothed * 1.45;
+  for (let i = 0; i < CURVATURE_LUT_SAMPLES; i++) {
+    const amplified = src[i] * 2.05;
     curvatureLut[i] =
       MAX_IN_GAME_CURVATURE * Math.tanh(amplified / MAX_IN_GAME_CURVATURE);
   }
@@ -285,8 +384,7 @@ export function sampleCompiledRouteGps(
     east = route.eastM[lo] + (route.eastM[hi] - route.eastM[lo]) * t;
     north = route.northM[lo] + (route.northM[hi] - route.northM[lo]) * t;
   } else {
-    // Past the end of an open GPS drawing (e.g. Bike): continue cleanly straight along
-    // the exit baseline so extra ride distance never scribbles back over the artwork.
+    // Past the end of an open GPS drawing: continue cleanly straight along the exit baseline
     const extraM = safeDist - route.totalLengthM;
     east = route.eastM[n - 1] + route.exitDirX * extraM;
     north = route.northM[n - 1] + route.exitDirY * extraM;
@@ -309,11 +407,12 @@ export function sampleCompiledRouteCurvature(
   if (!route || route.totalLengthM <= 0) return 0;
 
   let d = distanceM;
-  if (d < 0) return 0;
-  if (route.closedLoop) {
+  if (d < 0) {
+    if (!route.closedLoop) return 0;
+    d = ((d % route.totalLengthM) + route.totalLengthM) % route.totalLengthM;
+  } else if (route.closedLoop) {
     d = d % route.totalLengthM;
   } else if (d > route.totalLengthM) {
-    // Straight exit road after finishing the drawing
     return 0;
   }
 
@@ -325,7 +424,7 @@ export function sampleCompiledRouteCurvature(
 }
 
 /**
- * Sample fractional completion progress [0..1] along the GPS Art drawing for live HUD preview.
+ * Sample fractional completion progress [0..1] along the GPS Art drawing or F1 circuit lap.
  */
 export function sampleCompiledRouteProgress(
   route: CompiledGpsRoute | null,
@@ -337,7 +436,7 @@ export function sampleCompiledRouteProgress(
 }
 
 /**
- * Build the active CompiledGpsRoute for a preset ID, optional custom points, and target distance (km).
+ * Build the active CompiledGpsRoute for any preset ID (Real World, GPS Line Art, or F1 Track).
  * Returns null for 'urashima-loop' so the classic coastal loop & gentle default road spline run untouched.
  */
 export function buildActiveGpsRoute(options: {
@@ -347,16 +446,36 @@ export function buildActiveGpsRoute(options: {
   customPoints?: readonly NormalizedPoint[];
   customClosedLoop?: boolean;
 }): CompiledGpsRoute | null {
-  const targetM = Math.max(1000, options.targetDistanceKm * 1000);
-  if (options.presetId === 'bike-line-art') {
+  if (options.presetId === 'urashima-loop') {
+    return null;
+  }
+
+  // F1 Tracks use authentic real-world official lap lengths (e.g. Monaco 3.337 km) as closed loops
+  const f1Track = F1_TRACK_ROUTES.find((t) => t.id === options.presetId);
+  if (f1Track) {
     return compileGpsRoute(
-      'bike-line-art',
-      'Single-Line Bike',
-      BIKE_LINE_ART_POINTS,
-      targetM,
-      false
+      f1Track.id,
+      f1Track.name,
+      f1Track.points,
+      Math.round(f1Track.lapDistanceKm * 1000),
+      true
     );
   }
+
+  const targetM = Math.max(1000, options.targetDistanceKm * 1000);
+
+  // Built-in GPS Line Art catalog (Single-Line Bike + 12 attached drawings)
+  const builtInArt = BUILT_IN_LINE_ART_ROUTES.find((r) => r.id === options.presetId);
+  if (builtInArt) {
+    return compileGpsRoute(
+      builtInArt.id,
+      builtInArt.name,
+      builtInArt.points,
+      targetM,
+      builtInArt.closedLoop
+    );
+  }
+
   if (
     options.presetId === 'custom-drawing' &&
     options.customPoints &&
@@ -370,7 +489,8 @@ export function buildActiveGpsRoute(options: {
       Boolean(options.customClosedLoop)
     );
   }
+
   return null;
 }
 
-export { BIKE_LINE_ART_POINTS };
+export { BIKE_LINE_ART_POINTS, BUILT_IN_LINE_ART_ROUTES, F1_TRACK_ROUTES };

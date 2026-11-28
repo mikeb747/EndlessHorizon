@@ -71,6 +71,8 @@ export interface ParsedWorkout {
   tree: WorkoutTreeNode[];
   timeline: FlattenedStep[];
   rawXml: string;
+  folderPath?: string;
+  isCustom?: boolean;
 }
 
 interface XmlElementNode {
@@ -176,17 +178,27 @@ function getStrAttr(attrs: Record<string, string>, keys: string[]): string | und
   return undefined;
 }
 
+export interface ParseZwoOptions {
+  folderPath?: string;
+  isCustom?: boolean;
+  fallbackName?: string;
+}
+
 /**
  * Parse a Zwift .zwo XML string into both a grouped nested tree (for UI display)
  * and a flattened timeline (for the workout engine and history graph).
  */
-export function parseZwoWorkout(xml: string, fallbackId = 'workout-1'): ParsedWorkout {
+export function parseZwoWorkout(
+  xml: string,
+  fallbackId = 'workout-1',
+  options?: ParseZwoOptions
+): ParsedWorkout {
   const root = parseXmlTree(xml);
   if (!root) {
     throw new Error('Invalid workout XML: could not find root element.');
   }
 
-  const name = getChildText(root, 'name') || 'Untitled Workout';
+  const name = getChildText(root, 'name') || options?.fallbackName || 'Untitled Workout';
   const author = getChildText(root, 'author') || 'Unknown Author';
   const description = getChildText(root, 'description') || '';
   const sportType = getChildText(root, 'sporttype') || 'bike';
@@ -403,6 +415,13 @@ export function parseZwoWorkout(xml: string, fallbackId = 'workout-1'): ParsedWo
   const estimatedTss =
     totalDuration > 0 ? Math.round((totalDuration / 3600) * intensityFactor * intensityFactor * 100) : 0;
 
+  const normalizedFolder = (options?.folderPath ?? '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .join('/');
+
   return {
     id: fallbackId,
     name,
@@ -416,5 +435,7 @@ export function parseZwoWorkout(xml: string, fallbackId = 'workout-1'): ParsedWo
     tree,
     timeline,
     rawXml: xml,
+    folderPath: normalizedFolder,
+    ...(options?.isCustom ? { isCustom: true } : {}),
   };
 }

@@ -32,6 +32,7 @@ import {
   REF_ROAD_SPEED_MPS,
   ROAD_Z_SPAN,
   sampleGradeAtTime,
+  sampleRoadBankAtZ,
   setActiveRoadCurveSource,
   updateRoadCurveLut,
   WORLD_CAMERA_FAR,
@@ -41,6 +42,8 @@ import {
 } from './roadMath';
 import { SceneryThemes } from './SceneryThemes';
 import { SpeedEffects } from './SpeedEffects';
+import { WeatherEffects } from './WeatherEffects';
+import { snapWeatherToMode, stepWeatherRuntime } from './weatherSystem';
 
 const THEME_PALETTE: Record<
   SceneryTheme,
@@ -62,12 +65,12 @@ const THEME_PALETTE: Record<
     fillGround: '#1a0a36',
   },
   'palm-grove': {
-    bg: '#120724',
-    fog: '#260d42',
-    fogDensity: 0.0048,
-    key: '#ff9068',
-    fillSky: '#2aa4c4',
-    fillGround: '#240b38',
+    bg: '#12082a',
+    fog: '#321048',
+    fogDensity: 0.0029,
+    key: '#ff9c6e',
+    fillSky: '#26ccff',
+    fillGround: '#2a0c3c',
   },
   'cloud-horizon': {
     bg: '#190a36',
@@ -94,6 +97,9 @@ const _targetFogColor = new THREE.Color();
 const _targetKeyColor = new THREE.Color();
 const _targetSkyColor = new THREE.Color();
 const _targetGroundColor = new THREE.Color();
+const _weatherFogTint = new THREE.Color('#2d3c5c');
+const _weatherStormTint = new THREE.Color('#0a0e1f');
+const _weatherFlashTint = new THREE.Color('#d6eeff');
 
 /**
  * Seamless horizon-mist crossfade rig for mid-ride scenery switching:
@@ -102,11 +108,13 @@ const _targetGroundColor = new THREE.Color();
  * - Clears smoothly into the new world's sky, lighting, and fog palette (~1.0s)
  */
 function SceneryTransitionRig({
+  runtimeRef,
   targetTheme,
   renderedTheme,
   onSwapTheme,
   instant,
 }: {
+  runtimeRef: React.MutableRefObject<WorldRuntimeState>;
   targetTheme: SceneryTheme;
   renderedTheme: SceneryTheme;
   onSwapTheme: (next: SceneryTheme) => void;
@@ -140,13 +148,19 @@ function SceneryTransitionRig({
     const dt = Math.min(0.1, delta);
     const activePal = THEME_PALETTE[renderedTheme];
     const destPal = THEME_PALETTE[pendingThemeRef.current];
+    const w = runtimeRef.current.weather.current;
 
-    let targetDensity = activePal.fogDensity;
+    const weatherFogMult = 1 + w.fogFactor * 1.65 + w.rainIntensity * 0.35 + w.stormDarkness * 0.48;
+    const baseWeatherDensity = activePal.fogDensity * weatherFogMult;
+    let targetDensity = baseWeatherDensity;
 
     if (phaseRef.current === 'in') {
       progressRef.current = Math.min(1, progressRef.current + dt / 0.8);
       const easeIn = progressRef.current * progressRef.current;
-      targetDensity = activePal.fogDensity + (0.0175 - activePal.fogDensity) * easeIn;
+      targetDensity = Math.max(
+        baseWeatherDensity,
+        activePal.fogDensity + (0.0175 - activePal.fogDensity) * easeIn
+      );
       if (progressRef.current >= 1) {
         phaseRef.current = 'out';
         progressRef.current = 0;
@@ -155,7 +169,10 @@ function SceneryTransitionRig({
     } else if (phaseRef.current === 'out') {
       progressRef.current = Math.min(1, progressRef.current + dt / 1.05);
       const easeOut = 1 - Math.pow(1 - progressRef.current, 2);
-      targetDensity = 0.0175 + (activePal.fogDensity - 0.0175) * easeOut;
+      targetDensity = Math.max(
+        baseWeatherDensity,
+        0.0175 + (baseWeatherDensity - 0.0175) * easeOut
+      );
       if (progressRef.current >= 1) {
         phaseRef.current = 'idle';
         progressRef.current = 0;
@@ -171,19 +188,42 @@ function SceneryTransitionRig({
     _targetSkyColor.set(colorPal.fillSky);
     _targetGroundColor.set(colorPal.fillGround);
 
+    // Blend atmosphere colors smoothly with fog, storm overcast, and lightning sheet flash
+    if (w.fogFactor > 0.01) {
+      _targetFogColor.lerp(_weatherFogTint, w.fogFactor * 0.52);
+      _targetBgColor.lerp(_weatherFogTint, w.fogFactor * 0.32);
+    }
+    if (w.stormDarkness > 0.01) {
+      _targetBgColor.lerp(_weatherStormTint, w.stormDarkness * 0.52);
+      _targetFogColor.lerp(_weatherStormTint, w.stormDarkness * 0.45);
+      _targetSkyColor.lerp(_weatherStormTint, w.stormDarkness * 0.35);
+    }
+    if (w.lightningFlash > 0.01) {
+      _targetBgColor.lerp(_weatherFlashTint, w.lightningFlash * 0.38);
+      _targetFogColor.lerp(_weatherFlashTint, w.lightningFlash * 0.58);
+      _targetKeyColor.lerp(_weatherFlashTint, w.lightningFlash * 0.8);
+    }
+
+    const flashDamp = w.lightningFlash > 0.08 ? 1 - Math.exp(-24 * dt) : damp;
+
     if (scene.background instanceof THREE.Color) {
-      scene.background.lerp(_targetBgColor, damp);
+      scene.background.lerp(_targetBgColor, flashDamp);
     }
     if (fogRef.current) {
-      fogRef.current.color.lerp(_targetFogColor, damp);
+      fogRef.current.color.lerp(_targetFogColor, flashDamp);
       fogRef.current.density += (targetDensity - fogRef.current.density) * (1 - Math.exp(-9 * dt));
     }
     if (keyRef.current) {
-      keyRef.current.color.lerp(_targetKeyColor, damp);
+      keyRef.current.color.lerp(_targetKeyColor, flashDamp);
+      const targetKeyIntensity =
+        1.55 * (1 - w.stormDarkness * 0.46 - w.fogFactor * 0.2) + w.lightningFlash * 2.5;
+      keyRef.current.intensity += (targetKeyIntensity - keyRef.current.intensity) * flashDamp;
     }
     if (hemiRef.current) {
       hemiRef.current.color.lerp(_targetSkyColor, damp);
       hemiRef.current.groundColor.lerp(_targetGroundColor, damp);
+      const targetHemiIntensity = 1.15 * (1 - w.stormDarkness * 0.3) + w.lightningFlash * 1.1;
+      hemiRef.current.intensity += (targetHemiIntensity - hemiRef.current.intensity) * flashDamp;
     }
   });
 
@@ -333,14 +373,17 @@ function SceneDriver({
   const size = useThree((s) => s.size);
 
   const fpsCounterRef = useRef({ frames: 0, elapsed: 0 });
-  const domSyncAccumRef = useRef(0);
+  const domSyncAccumRef = useRef(0.25);
   const lastFramePerfRef = useRef<number>(0);
+  const cameraBankRef = useRef(0);
 
   useEffect(() => {
+    const { weatherMode, weatherOverlays } = useAppStore.getState();
+    snapWeatherToMode(runtimeRef.current.weather, weatherMode, weatherOverlays);
     return () => {
       setActiveRoadCurveSource(null);
     };
-  }, []);
+  }, [runtimeRef]);
 
   useFrame((_, delta) => {
     const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -475,6 +518,22 @@ function SceneDriver({
         viewportRef.current.setAttribute('data-cadence-matching', state.cadenceMatchingEnabled ? 'on' : 'off');
         viewportRef.current.setAttribute('data-cadence-source', liveTelemetryBuffer.cadenceSource);
         viewportRef.current.setAttribute('data-gps-route', state.activeGpsRoute?.id ?? 'urashima-loop');
+        viewportRef.current.setAttribute('data-weather-mode', state.weatherMode);
+        viewportRef.current.setAttribute('data-weather-phase', rt.weather.current.phase);
+        const activeOverlays = [
+          state.weatherOverlays.fog ? 'fog' : '',
+          state.weatherOverlays.rain ? 'rain' : '',
+          state.weatherOverlays.wind ? 'wind' : '',
+          state.weatherOverlays.lightning ? 'lightning' : '',
+          state.weatherOverlays.stormClouds ? 'stormClouds' : '',
+        ]
+          .filter(Boolean)
+          .join(',');
+        viewportRef.current.setAttribute('data-weather-overlays', activeOverlays || 'none');
+        viewportRef.current.setAttribute(
+          'data-road-bank-deg',
+          THREE.MathUtils.radToDeg(rt.currentBankAngle).toFixed(1)
+        );
         viewportRef.current.setAttribute('data-fov', camera.fov.toFixed(1));
         viewportRef.current.setAttribute('data-drawn-instances', String(rt.drawnInstances));
         viewportRef.current.setAttribute('data-culled-instances', String(rt.culledInstances));
@@ -501,12 +560,20 @@ function SceneDriver({
           ? sampleGradeAtTime(rt.elevationProfile, rt.workoutElapsedSec)
           : 0
       : 0;
-    rt.currentGrade += (targetGrade - rt.currentGrade) * (1 - Math.exp(-4.5 * dt));
+    rt.currentGrade += (targetGrade - rt.currentGrade) * (1 - Math.exp(-14.0 * dt));
     rt.pitchAngle = Math.atan(rt.currentGrade);
 
-    // Update GPS Art road curve LUT once per frame so road, sidewalks, props & finish sign curve identically
+    // Advance dynamic in-game weather cycle or layered manual weather overlays
+    stepWeatherRuntime(rt.weather, state.weatherMode, dt, state.weatherOverlays);
+
+    // Update GPS Art road curve & 30° banking LUT once per frame so road, sidewalks, props & bike match
     updateRoadCurveLut(rt);
     setActiveRoadCurveSource(rt.curveLutReady ? rt : null);
+
+    // Lock cyclist & ground-ring bank angle 1:1 with the smoothed road deck at z=0 (zero lag = zero clipping)
+    const targetBank = rt.curveLutReady ? sampleRoadBankAtZ(rt.distance, 0, rt) : 0;
+    rt.currentBankAngle = targetBank;
+    cameraBankRef.current += (targetBank - cameraBankRef.current) * (1 - Math.exp(-5.5 * dt));
 
     // Smooth banking lean INTO upcoming road curves (right turn -> tilts right, left turn -> tilts left)
     const activeCurvature = rt.curveLutReady
@@ -533,6 +600,9 @@ function SceneDriver({
     camera.position.y += (climbCamY - camera.position.y) * (1 - Math.exp(-5 * dt));
     camera.position.z += (framing.camZ - camera.position.z) * (1 - Math.exp(-5 * dt));
     camera.lookAt(0, climbLookY, -14);
+    if (Math.abs(cameraBankRef.current) > 0.001) {
+      camera.rotateZ(cameraBankRef.current * 0.28);
+    }
     if (fovChanged) {
       camera.updateProjectionMatrix();
     }
@@ -776,6 +846,7 @@ export function NeonWorldCanvas({ demoMode = false }: NeonWorldCanvasProps) {
   // Coarse structural settings only — live power, cadence, speed, HR, and history are read
   // directly inside useFrame via liveTelemetryBuffer & runtimeRef with zero React re-renders.
   const sceneryTheme = useAppStore((s) => s.sceneryTheme);
+  const weatherMode = useAppStore((s) => s.weatherMode);
   const quality = useAppStore((s) => s.quality);
   const showHoloCards = useAppStore((s) => s.showHoloCards);
   const showFps = useAppStore((s) => s.showFps);
@@ -850,6 +921,7 @@ export function NeonWorldCanvas({ demoMode = false }: NeonWorldCanvasProps) {
       data-testid="neon-world-viewport"
       data-theme={sceneryTheme}
       data-rendered-theme={renderedTheme}
+      data-weather-mode={weatherMode}
       data-zone={zoneCode}
       data-speed-streaks={zoneNumber >= 3 && quality !== 'low' ? 'active' : 'hidden'}
       data-draw-distance={ROAD_Z_SPAN}
@@ -893,6 +965,7 @@ export function NeonWorldCanvas({ demoMode = false }: NeonWorldCanvasProps) {
           }}
         >
           <SceneryTransitionRig
+            runtimeRef={runtimeRef}
             targetTheme={sceneryTheme}
             renderedTheme={renderedTheme}
             onSwapTheme={setRenderedTheme}
@@ -935,6 +1008,11 @@ export function NeonWorldCanvas({ demoMode = false }: NeonWorldCanvasProps) {
           )}
           <NeonCyclist runtimeRef={runtimeRef} zoneHex={zoneHex} />
           <SpeedEffects runtimeRef={runtimeRef} quality={quality} />
+          <WeatherEffects
+            runtimeRef={runtimeRef}
+            sceneryTheme={renderedTheme}
+            quality={quality}
+          />
 
           {!demoMode && <HoloDataCards visible={showHoloCards} runtimeRef={runtimeRef} />}
 
