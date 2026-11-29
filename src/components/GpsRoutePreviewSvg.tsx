@@ -24,6 +24,7 @@ interface GpsRoutePreviewSvgProps {
   /** Min/max rendered height clamp in px when matchAspectRatio is true */
   minHeight?: number;
   maxHeight?: number;
+  padding?: number;
   height?: number;
   strokeColor?: string;
   tracedColor?: string;
@@ -129,6 +130,7 @@ export function GpsRoutePreviewSvg({
   targetWidth = 176,
   minHeight = 56,
   maxHeight = 160,
+  padding = 10,
   height = 96,
   strokeColor = '#00f0ff',
   tracedColor = '#ff2a9d',
@@ -170,14 +172,14 @@ export function GpsRoutePreviewSvg({
 
       if (matchAspectRatio && source.length >= 2) {
         const { spanX, spanY } = computePointBounds(source);
-        const routeAspect = Math.max(0.45, Math.min(3.2, spanX / spanY));
-        // Compute SVG height matching the route/image aspect ratio directly (with padding)
+        const routeAspect = Math.max(0.45, Math.min(3.4, spanX / spanY));
+        // Compute SVG height matching the route/image aspect ratio tightly
         const desiredH = Math.round(targetWidth / routeAspect);
         outRenderHeight = Math.max(minHeight, Math.min(maxHeight, desiredH));
-        vh = Math.max(64, Math.round((outRenderHeight / Math.max(60, targetWidth)) * vw));
+        vh = Math.max(24, Math.round((outRenderHeight / Math.max(60, targetWidth)) * vw));
       }
 
-      const coords = projectToSvgCoords(source, vw, vh, 10);
+      const coords = projectToSvgCoords(source, vw, vh, padding);
       if (coords.length < 2) {
         return {
           viewW: vw,
@@ -255,6 +257,7 @@ export function GpsRoutePreviewSvg({
       targetWidth,
       minHeight,
       maxHeight,
+      padding,
       height,
     ]);
 

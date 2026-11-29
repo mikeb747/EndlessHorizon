@@ -54,6 +54,7 @@ import {
   snapWeatherToMode,
   stepWeatherRuntime,
 } from './weatherSystem';
+import { WorkoutStepGates } from './WorkoutStepGates';
 
 const THEME_PALETTE: Record<
   SceneryTheme,
@@ -83,6 +84,34 @@ const THEME_PALETTE: Record<
     hemiIntensity: 1.15,
     rim: '#00f0ff',
     rimIntensity: 1.1,
+  },
+  'neon-city-night': {
+    // Brighter cool midnight-blue city lighting complementing the 360° Neon City Night Skyline skybox
+    bg: '#132444',
+    fog: '#1d3763',
+    fogNear: 40,
+    fogFar: 295,
+    key: '#c8e4ff',
+    keyIntensity: 2.55,
+    fillSky: '#74b2ff',
+    fillGround: '#294472',
+    hemiIntensity: 1.85,
+    rim: '#62f0ff',
+    rimIntensity: 1.45,
+  },
+  'neon-city-morning': {
+    // Brighter, slightly yellow just-before-sunrise illumination matching the 360° Morning City Skyline skybox
+    bg: '#1e2c4c',
+    fog: '#544a5c',
+    fogNear: 42,
+    fogFar: 300,
+    key: '#ffea9c',
+    keyIntensity: 2.75,
+    fillSky: '#ffe3a6',
+    fillGround: '#544b5a',
+    hemiIntensity: 1.95,
+    rim: '#ffd670',
+    rimIntensity: 1.55,
   },
   'palm-grove': {
     // Day-for-night blue moonlit lighting: cool blue directional key + twilight blue hemisphere
@@ -462,6 +491,11 @@ function SceneDriver({
     rt.elevationProfile = demoMode || isFreeRide ? null : elevationProfile;
     rt.workoutDurationSec = state.activeWorkout.totalDuration;
     rt.gpsRoute = demoMode ? null : state.activeGpsRoute;
+    if (demoMode || isFreeRide) {
+      rt.stepGateStrength.fill(0);
+      rt.stepGateZ.fill(-9999);
+      rt.visibleStepGateCount = 0;
+    }
 
     // Smoothly advance workoutElapsedSec between 1 Hz engine ticks with zero lag at any FPS
     if (!demoMode) {
@@ -596,6 +630,7 @@ function SceneDriver({
         viewportRef.current.setAttribute('data-fov', camera.fov.toFixed(1));
         viewportRef.current.setAttribute('data-drawn-instances', String(rt.drawnInstances));
         viewportRef.current.setAttribute('data-culled-instances', String(rt.culledInstances));
+        viewportRef.current.setAttribute('data-visible-step-gates', String(rt.visibleStepGateCount));
       }
     }
 
@@ -822,7 +857,7 @@ function ViewportHudOverlays({
 
   return (
     <>
-      <div className="pointer-events-none absolute top-3 left-3 right-3 flex items-start justify-between gap-2 z-10">
+      <div className="pointer-events-none absolute top-3 left-3 z-10">
         <div
           className="px-3 py-1 rounded border text-xs font-display tracking-wider uppercase flex items-center gap-2"
           style={{
@@ -840,39 +875,40 @@ function ViewportHudOverlays({
           <span className="text-slate-400">·</span>
           <span className="tabular-nums text-cyan-200">{gradeLabel}</span>
         </div>
+      </div>
 
-        {activeGpsRoute && (
-          <div
-            className="pointer-events-none w-44 sm:w-48 rounded-lg border border-cyan-500/22 bg-[#08061a]/44 p-2 shadow-[0_0_12px_rgba(0,240,255,0.1)] backdrop-blur-[2px]"
-            data-testid="gps-route-minimap"
-          >
-            <div className="flex items-center justify-between text-[10px] font-display uppercase tracking-wider text-cyan-200/90 px-0.5 mb-1">
-              <span>Navigation</span>
+      {activeGpsRoute && (
+        <div
+          className="pointer-events-none absolute top-0 right-0 z-10 w-40 sm:w-44 rounded-bl-lg border-l border-b border-cyan-500/22 bg-[#08061a]/44 px-1.5 pt-1 pb-0.5 shadow-[0_0_12px_rgba(0,240,255,0.1)] backdrop-blur-[2px]"
+          data-testid="gps-route-minimap"
+        >
+          <div className="flex items-center justify-between gap-1 text-[10px] font-display uppercase tracking-wider text-cyan-200/90 leading-none mb-0.5">
+            <span>Navigation</span>
+            <span className="flex items-center gap-1">
               {!gpsTraversal.isCircuit && gpsTraversal.direction === -1 && (
                 <span className="text-[9px] text-amber-300/90 tracking-widest">REV</span>
               )}
-            </div>
-            <GpsRoutePreviewSvg
-              points={activeGpsRoute.previewPoints}
-              tracedProgress01={gpsTraversal.traced01}
-              riderProgress01={gpsTraversal.riderPos01}
-              matchAspectRatio
-              targetWidth={172}
-              minHeight={56}
-              maxHeight={156}
-              label="Navigation GPS route map"
-            />
-            <div className="flex items-center justify-end mt-1 px-0.5">
               <span
-                className="text-[10px] font-display tabular-nums text-pink-300/95"
+                className="tabular-nums text-pink-300/95"
                 data-testid="gps-route-pct"
               >
                 {Math.round(gpsTraversal.traced01 * 100)}%
               </span>
-            </div>
+            </span>
           </div>
-        )}
-      </div>
+          <GpsRoutePreviewSvg
+            points={activeGpsRoute.previewPoints}
+            tracedProgress01={gpsTraversal.traced01}
+            riderProgress01={gpsTraversal.riderPos01}
+            matchAspectRatio
+            targetWidth={164}
+            minHeight={36}
+            maxHeight={148}
+            padding={3}
+            label="Navigation GPS route map"
+          />
+        </div>
+      )}
 
       {countdownSec !== null && (
         <div
@@ -1096,6 +1132,13 @@ export function NeonWorldCanvas({ demoMode = false }: NeonWorldCanvasProps) {
             sceneryTheme={renderedTheme}
             quality={quality}
           />
+          {!demoMode && rideMode === 'workout' && (
+            <WorkoutStepGates
+              runtimeRef={runtimeRef}
+              steps={activeWorkout.timeline}
+              totalDurationSec={activeWorkout.totalDuration}
+            />
+          )}
           <NeonRoad
             runtimeRef={runtimeRef}
             zoneHex={zoneHex}

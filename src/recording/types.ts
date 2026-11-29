@@ -60,6 +60,8 @@ export interface RecordedLap {
 
 export type SceneryDisplayId =
   | 'neon-city'
+  | 'neon-city-night'
+  | 'neon-city-morning'
   | 'palm-grove'
   | 'cloud-horizon'
   | 'causeway-embankment';
@@ -68,6 +70,10 @@ export function getSceneryDisplayName(theme: SceneryDisplayId): string {
   switch (theme) {
     case 'neon-city':
       return 'Neon City';
+    case 'neon-city-night':
+      return 'Neon Skyline';
+    case 'neon-city-morning':
+      return 'Morning City';
     case 'palm-grove':
       return 'Palm Grove';
     case 'cloud-horizon':

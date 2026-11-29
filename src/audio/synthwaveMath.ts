@@ -113,6 +113,10 @@ export function getThemeRootOffset(theme: SceneryTheme): number {
   switch (theme) {
     case 'neon-city':
       return 0; // A minor
+    case 'neon-city-night':
+      return -2; // G minor (crisp midnight skyline)
+    case 'neon-city-morning':
+      return 2; // B minor (bright pre-dawn uplift)
     case 'palm-grove':
       return -4; // F minor (warm dusk)
     case 'cloud-horizon':

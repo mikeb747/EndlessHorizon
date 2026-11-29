@@ -82,7 +82,13 @@ import {
 
 export type AppScreen = 'menu' | 'library' | 'ride';
 export type ModalType = 'devices' | 'settings' | 'summary' | 'rides' | null;
-export type SceneryTheme = 'neon-city' | 'palm-grove' | 'cloud-horizon' | 'causeway-embankment';
+export type SceneryTheme =
+  | 'neon-city'
+  | 'neon-city-night'
+  | 'neon-city-morning'
+  | 'palm-grove'
+  | 'cloud-horizon'
+  | 'causeway-embankment';
 export type SceneryCycleMinutes = 0 | 5 | 10 | 15;
 export type QualityLevel = 'low' | 'medium' | 'high';
 export type FrameRateCap = 0 | 30 | 60 | 144;
@@ -91,6 +97,8 @@ export type RideMode = 'workout' | 'freeride';
 
 export const SCENERY_CYCLE_ORDER: readonly SceneryTheme[] = [
   'neon-city',
+  'neon-city-night',
+  'neon-city-morning',
   'palm-grove',
   'cloud-horizon',
   'causeway-embankment',
@@ -196,6 +204,8 @@ function loadPersistedSettings(): PersistedSettings {
           : defaults.ftp,
       sceneryTheme:
         parsed.sceneryTheme === 'neon-city' ||
+        parsed.sceneryTheme === 'neon-city-night' ||
+        parsed.sceneryTheme === 'neon-city-morning' ||
         parsed.sceneryTheme === 'palm-grove' ||
         parsed.sceneryTheme === 'cloud-horizon' ||
         parsed.sceneryTheme === 'causeway-embankment'

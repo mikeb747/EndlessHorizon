@@ -18,6 +18,7 @@ import {
   ROAD_SEGMENT_LINEAR_T,
   ROAD_SEGMENT_Z,
 } from './roadShaderHelpers';
+import { MAX_VISIBLE_STEP_GATES } from './stepGateMath';
 
 interface NeonRoadProps {
   runtimeRef: React.MutableRefObject<WorldRuntimeState>;
@@ -212,6 +213,8 @@ const DECK_FRAGMENT_SHADER = `
   uniform float uWetness;
   uniform float uPalmSunsetMode;
   uniform vec3 uZoneColor;
+  uniform float uStepGateZ[${MAX_VISIBLE_STEP_GATES}];
+  uniform float uStepGateStrength[${MAX_VISIBLE_STEP_GATES}];
 
   varying vec2 vUv;
   varying vec3 vWorldPos;
@@ -271,6 +274,41 @@ const DECK_FRAGMENT_SHADER = `
       vec3 neonLines = vec3(1.0, 0.14, 0.72) * (stripeHalo * 0.58) + vec3(1.0, 0.62, 0.92) * (stripeCore * 0.88);
 
       col = wetBase + goldReflect + pinkReflect + cyanOuterSheen + neonLines + edgeBounce * 0.55;
+    }
+
+    // Stretched glossy road-surface reflections emitted by Workout Step Gates (outer purple + inner cyan-blue)
+    float gateLat = abs(vUv.x - 0.5) * 2.0; // 0 at road center, 1 at road outer edge
+    float roadGridLuma = clamp(max(baseCol.r, max(baseCol.g, baseCol.b)) * 2.8, 0.0, 1.0);
+    float gateGridBoost = 0.88 + 0.52 * roadGridLuma;
+    float gateWetBoost = (0.95 + 0.45 * clamp(uWetness, 0.0, 1.4)) * (0.92 + 0.45 * fresnel);
+
+    for (int gi = 0; gi < ${MAX_VISIBLE_STEP_GATES}; gi++) {
+      float gStr = uStepGateStrength[gi];
+      if (gStr > 0.001) {
+        float dz = vWorldPos.z - uStepGateZ[gi];
+        // Bold stretched forward reflection toward rider (dz > 0, up to ~44m) + back reflection (dz < 0)
+        float longFalloff = dz >= 0.0 ? exp(-dz * 0.046) : exp(dz * 0.14);
+        float spread = 1.0 + clamp(dz, 0.0, 34.0) * 0.015;
+        // Subtle glossy asphalt longitudinal shimmer along the reflection streaks
+        float shimmer = 0.88 + 0.12 * sin((vUv.y * uRepeatY + uScrollOffset) * 22.0 + gateLat * 14.0);
+
+        // Outer vivid magenta-purple reflection plumes placed cleanly on dark asphalt inside the edge rails
+        float purpleLane = exp(-pow((gateLat - 0.72) / (0.21 * spread), 2.0));
+        float purpleHotCore = exp(-pow((gateLat - 0.75) / (0.095 * spread), 2.0)) * exp(-abs(dz) * 0.075);
+        vec3 purpleReflect =
+          (vec3(0.95, 0.14, 1.0) * purpleLane * 1.25 +
+           vec3(1.0, 0.62, 1.0) * purpleHotCore * 1.05) * longFalloff;
+
+        // Inner electric cyan-blue reflection plumes + luminous cyan floor threshold reflection
+        float cyanLane = exp(-pow((gateLat - 0.40) / (0.24 * spread), 2.0));
+        float cyanCenter = exp(-gateLat * gateLat * 1.8) * (dz >= 0.0 ? exp(-dz * 0.068) : exp(dz * 0.18));
+        float threshBar = exp(-dz * dz * 0.85) * smoothstep(1.02, 0.78, gateLat);
+        vec3 cyanReflect =
+          vec3(0.06, 0.72, 1.0) * (cyanLane * 1.08 * longFalloff + cyanCenter * 0.62) +
+          vec3(0.45, 0.94, 1.0) * threshBar * 1.15;
+
+        col += (purpleReflect + cyanReflect) * gStr * gateWetBoost * gateGridBoost * shimmer;
+      }
     }
 
     gl_FragColor = vec4(col, 1.0);
@@ -349,9 +387,17 @@ export function NeonRoad({ runtimeRef, zoneHex, sceneryTheme, quality }: NeonRoa
     [gl]
   );
 
-  // Preallocated shared road profile & 30° banking uniform arrays (mutated in-place, zero allocations per frame)
+  // Preallocated shared road profile, 30° banking & step-gate reflection uniform arrays
   const profileUniforms = useMemo(() => createRoadProfileUniformArray(), []);
   const bankUniforms = useMemo(() => createRoadBankUniformArray(), []);
+  const stepGateZUniform = useMemo(
+    () => new Array<number>(MAX_VISIBLE_STEP_GATES).fill(-9999),
+    []
+  );
+  const stepGateStrengthUniform = useMemo(
+    () => new Array<number>(MAX_VISIBLE_STEP_GATES).fill(0),
+    []
+  );
 
   // Static GPU geometries allocated once at mount (ZERO per-frame vertex uploads!)
   const geometries = useMemo(() => {
@@ -421,6 +467,8 @@ export function NeonRoad({ runtimeRef, zoneHex, sceneryTheme, quality }: NeonRoa
           uWetness: { value: 0.75 },
           uPalmSunsetMode: { value: 0 },
           uZoneColor: { value: new THREE.Color('#00e5ff') },
+          uStepGateZ: { value: stepGateZUniform },
+          uStepGateStrength: { value: stepGateStrengthUniform },
         },
       ]),
       vertexShader: ROAD_VERTEX_SHADER,
@@ -498,12 +546,14 @@ export function NeonRoad({ runtimeRef, zoneHex, sceneryTheme, quality }: NeonRoa
     centerGlow.uniforms.uRoadProfile.value = profileUniforms;
 
     deck.uniforms.uRoadBank.value = bankUniforms;
+    deck.uniforms.uStepGateZ.value = stepGateZUniform;
+    deck.uniforms.uStepGateStrength.value = stepGateStrengthUniform;
     edgeCore.uniforms.uRoadBank.value = bankUniforms;
     edgeHalo.uniforms.uRoadBank.value = bankUniforms;
     centerGlow.uniforms.uRoadBank.value = bankUniforms;
 
     return { deck, edgeCore, edgeHalo, centerGlow };
-  }, [profileUniforms, bankUniforms, roadTexture]);
+  }, [profileUniforms, bankUniforms, stepGateZUniform, stepGateStrengthUniform, roadTexture]);
 
   useEffect(() => {
     materials.deck.uniforms.uWetness.value = quality === 'low' ? 0.28 : 0.78;
@@ -545,6 +595,10 @@ export function NeonRoad({ runtimeRef, zoneHex, sceneryTheme, quality }: NeonRoa
     materials.deck.uniforms.uPalmSunsetMode.value = sceneryTheme === 'palm-grove' ? 1.0 : 0.0;
     materials.deck.uniforms.uScrollOffset.value = scrollOffset;
     (materials.deck.uniforms.uZoneColor.value as THREE.Color).copy(_currentColor);
+    for (let i = 0; i < MAX_VISIBLE_STEP_GATES; i++) {
+      stepGateZUniform[i] = rt.stepGateZ[i];
+      stepGateStrengthUniform[i] = rt.stepGateStrength[i];
+    }
 
     (materials.edgeCore.uniforms.uZoneColor.value as THREE.Color).copy(_currentColor);
     materials.edgeCore.uniforms.uFlash.value = rt.edgeFlash;
@@ -553,11 +607,15 @@ export function NeonRoad({ runtimeRef, zoneHex, sceneryTheme, quality }: NeonRoa
     materials.edgeHalo.uniforms.uFlash.value = rt.edgeFlash;
 
     _centerColor.set(
-      sceneryTheme === 'cloud-horizon' || sceneryTheme === 'causeway-embankment'
-        ? '#00d8ff'
-        : sceneryTheme === 'palm-grove'
-          ? '#ff44b8'
-          : '#ff2a9d'
+      sceneryTheme === 'neon-city-morning'
+        ? '#ffd978'
+        : sceneryTheme === 'neon-city-night'
+          ? '#36e4ff'
+          : sceneryTheme === 'cloud-horizon' || sceneryTheme === 'causeway-embankment'
+            ? '#00d8ff'
+            : sceneryTheme === 'palm-grove'
+              ? '#ff44b8'
+              : '#ff2a9d'
     );
     (materials.centerGlow.uniforms.uCenterColor.value as THREE.Color).copy(_centerColor);
     materials.centerGlow.uniforms.uOpacity.value =

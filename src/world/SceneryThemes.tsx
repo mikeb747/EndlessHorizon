@@ -153,11 +153,23 @@ function updateLevelRibbonFromRoad(
   posAttr.needsUpdate = true;
 }
 
+function resolvePublicAssetUrl(assetPath: string): string {
+  const base =
+    typeof import.meta !== 'undefined' &&
+    import.meta.env &&
+    typeof import.meta.env.BASE_URL === 'string'
+      ? import.meta.env.BASE_URL
+      : '/';
+  const cleanBase = base.endsWith('/') ? base : `${base}/`;
+  const cleanPath = assetPath.replace(/^\/+/, '');
+  return `${cleanBase}${cleanPath}`;
+}
+
 /**
  * Unified single-draw-call full-screen shader rendering Sky Gradient + Twinkling Stars +
- * Synthwave Horizon Sun + Soft Outer Halo across all 4 scenery themes.
- * Reconstructs exact camera view rays per pixel (zero geometry tessellation, zero overdraw,
- * zero per-frame allocations) and smoothly tracks camera FOV, aspect ratio, and climb pitch.
+ * Synthwave Horizon Sun + Soft Outer Halo OR 360° Equirectangular Panorama Skybox across all
+ * scenery themes. Reconstructs exact camera view rays per pixel (zero overdraw, zero per-frame
+ * allocations) and smoothly tracks camera FOV, aspect ratio, world yaw, and horizon elevation.
  */
 function UnifiedSynthwaveSky({
   theme,
@@ -166,6 +178,16 @@ function UnifiedSynthwaveSky({
   theme: SceneryTheme;
   runtimeRef: React.MutableRefObject<WorldRuntimeState>;
 }) {
+  const invalidate = useThree((s) => s.invalidate);
+  const loadedTexturesRef = useRef<Map<string, THREE.Texture>>(new Map());
+
+  const fallbackTexture = useMemo(() => {
+    const data = new Uint8Array([16, 28, 54, 255]);
+    const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
+    tex.needsUpdate = true;
+    return tex;
+  }, []);
+
   const material = useMemo(() => {
     const initial = getUnifiedSkyThemeParams(theme);
     return new THREE.ShaderMaterial({
@@ -190,6 +212,9 @@ function UnifiedSynthwaveSky({
         uStormDarkness: { value: 0 },
         uLightningFlash: { value: 0 },
         uFogFactor: { value: 0 },
+        uSkyboxMap: { value: fallbackTexture },
+        uUseSkybox: { value: 0 },
+        uSkyboxGain: { value: initial.skyboxGain },
       },
       vertexShader: `
         varying vec2 vNdc;
@@ -218,6 +243,9 @@ function UnifiedSynthwaveSky({
         uniform float uStormDarkness;
         uniform float uLightningFlash;
         uniform float uFogFactor;
+        uniform sampler2D uSkyboxMap;
+        uniform float uUseSkybox;
+        uniform float uSkyboxGain;
 
         float hash21(vec2 p) {
           p = fract(p * vec2(123.34, 456.21));
@@ -346,7 +374,41 @@ function UnifiedSynthwaveSky({
           float elev = rayDir.y - uHorizonElev;
           vec3 skyCol;
 
-          if (uTheme > 2.5) {
+          if (uTheme > 3.5) {
+            // 360° Equirectangular Panorama Skybox (Neon Skyline & Morning City)
+            // Anchor horizon equator (v = 0.5) flush to exact terrain horizon (elev == 0) with zero bottom gap.
+            if (uUseSkybox > 0.5) {
+              float eqU = fract(worldAz / 6.2831853 + 0.5);
+              float eqPitch = asin(clamp(elev, -1.0, 1.0));
+              float eqV = clamp(0.5 + eqPitch / 3.14159265, 0.002, 0.998);
+              vec3 pano = texture2D(uSkyboxMap, vec2(eqU, eqV)).rgb * uSkyboxGain;
+              if (uTheme > 4.5) {
+                // Morning City: subtle warm pre-sunrise golden-yellow luminance kiss
+                pano *= vec3(1.06, 1.02, 0.91);
+                float dawnGlow = exp(-pow(max(0.0, elev) / 0.16, 2.0)) * smoothstep(-0.02, 0.03, elev);
+                pano += vec3(0.14, 0.11, 0.04) * dawnGlow;
+              }
+              skyCol = pano;
+            } else if (uTheme > 4.5) {
+              // Brief fallback gradient while morning-city-skyline.webp loads
+              vec3 nadirCol = vec3(0.07, 0.08, 0.13);
+              vec3 horCol   = vec3(0.86, 0.64, 0.42);
+              vec3 midCol   = vec3(0.24, 0.30, 0.48);
+              vec3 topCol   = vec3(0.09, 0.14, 0.28);
+              vec3 upper = mix(horCol, midCol, smoothstep(0.0, 0.24, max(0.0, elev)));
+              upper = mix(upper, topCol, smoothstep(0.20, 0.68, max(0.0, elev)));
+              skyCol = mix(nadirCol, upper, smoothstep(-0.015, 0.02, elev));
+            } else {
+              // Brief fallback gradient while neon-city-skyline-at-night.webp loads
+              vec3 nadirCol = vec3(0.06, 0.09, 0.15);
+              vec3 horCol   = vec3(0.18, 0.32, 0.54);
+              vec3 midCol   = vec3(0.11, 0.20, 0.36);
+              vec3 topCol   = vec3(0.06, 0.12, 0.24);
+              vec3 upper = mix(horCol, midCol, smoothstep(0.0, 0.24, max(0.0, elev)));
+              upper = mix(upper, topCol, smoothstep(0.20, 0.68, max(0.0, elev)));
+              skyCol = mix(nadirCol, upper, smoothstep(-0.015, 0.02, elev));
+            }
+          } else if (uTheme > 2.5) {
             // Island Causeway
             vec3 nadirCol = vec3(0.045, 0.095, 0.18);
             vec3 horCol   = vec3(0.76, 0.36, 0.48);
@@ -401,8 +463,8 @@ function UnifiedSynthwaveSky({
             skyCol = mix(nadirCol, upper, smoothstep(-0.015, 0.02, elev));
           }
 
-          // 2) Procedural 360° world-anchored twinkling stars across upper sky
-          if (elev > 0.05) {
+          // 2) Procedural 360° world-anchored twinkling stars across upper sky (procedural sky themes)
+          if (uTheme < 3.5 && elev > 0.05) {
             float el = asin(clamp(worldRay.y, -1.0, 1.0));
             vec2 starGrid = vec2(worldAz * 34.0, el * 34.0);
             vec2 cell = floor(starGrid);
@@ -421,7 +483,7 @@ function UnifiedSynthwaveSky({
           }
 
           // 3) 360° World-Anchored Synthwave Horizon Sun / Palm Grove Stacked Double Cosmic Moon
-          if (worldRay.z < -0.15) {
+          if (uTheme < 3.5 && worldRay.z < -0.15) {
             float invZ = 1.0 / max(0.15, -worldRay.z);
             vec2 proj = vec2(worldRay.x * invZ, elev * invZ - uSunElev);
             vec2 sunP = proj / max(0.05, uSunRadius);
@@ -595,16 +657,74 @@ function UnifiedSynthwaveSky({
         }
       `,
     });
-  }, []);
+  }, [fallbackTexture]);
 
   useEffect(() => {
     const params = getUnifiedSkyThemeParams(theme);
     material.uniforms.uTheme.value = params.shaderIndex;
     material.uniforms.uSunRadius.value = params.sunAngularRadius;
+    material.uniforms.uSkyboxGain.value = params.skyboxGain;
     (material.uniforms.uHaloColor.value as THREE.Color).set(params.haloColorHex);
-  }, [theme, material]);
 
-  useEffect(() => () => material.dispose(), [material]);
+    if (!params.skyboxAssetPath) {
+      material.uniforms.uUseSkybox.value = 0;
+      material.uniforms.uSkyboxMap.value = fallbackTexture;
+      invalidate();
+      return;
+    }
+
+    const assetPath = params.skyboxAssetPath;
+    const cached = loadedTexturesRef.current.get(assetPath);
+    if (cached) {
+      material.uniforms.uSkyboxMap.value = cached;
+      material.uniforms.uUseSkybox.value = 1;
+      invalidate();
+      return;
+    }
+
+    let cancelled = false;
+    material.uniforms.uUseSkybox.value = 0;
+    const loader = new THREE.TextureLoader();
+    loader.load(
+      resolvePublicAssetUrl(assetPath),
+      (tex) => {
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.ClampToEdgeWrapping;
+        tex.minFilter = THREE.LinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.generateMipmaps = false;
+        tex.colorSpace = THREE.NoColorSpace;
+        tex.needsUpdate = true;
+
+        loadedTexturesRef.current.set(assetPath, tex);
+        if (!cancelled) {
+          material.uniforms.uSkyboxMap.value = tex;
+          material.uniforms.uUseSkybox.value = 1;
+          invalidate();
+        }
+      },
+      undefined,
+      () => {
+        if (!cancelled) {
+          material.uniforms.uUseSkybox.value = 0;
+        }
+      }
+    );
+
+    return () => {
+      cancelled = true;
+    };
+  }, [theme, material, fallbackTexture, invalidate]);
+
+  useEffect(
+    () => () => {
+      material.dispose();
+      fallbackTexture.dispose();
+      loadedTexturesRef.current.forEach((tex) => tex.dispose());
+      loadedTexturesRef.current.clear();
+    },
+    [material, fallbackTexture]
+  );
 
   useFrame((state, delta) => {
     const dt = Math.min(0.1, delta);
@@ -1315,8 +1435,19 @@ function createParkedBikeGeometries(): { frame: THREE.BufferGeometry; accent: TH
  * occasional sidewalk Trash Cans & Parked Bikes, and wide purple ground mist.
  * (No palm trees in Background #1.)
  */
-function NeonCityScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<WorldRuntimeState> }) {
+type NeonCityVariant = 'classic' | 'night-skyline' | 'morning-city';
+
+function NeonCityScenery({
+  runtimeRef,
+  variant = 'classic',
+}: {
+  runtimeRef: React.MutableRefObject<WorldRuntimeState>;
+  variant?: NeonCityVariant;
+}) {
   const gl = useThree((s) => s.gl);
+  const isNightSkyline = variant === 'night-skyline';
+  const isMorningCity = variant === 'morning-city';
+  const has360Skybox = isNightSkyline || isMorningCity;
   const bldgCount = 86; // 43 per side x 6.8m = 292.4m deep boulevard in 1 single draw call
   const bldgLaneStep = 6.8;
   const farSkylineCount = 46; // Low-poly distant horizon skyline ring in 1 single draw call
@@ -1656,6 +1787,21 @@ function NeonCityScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<Wo
     }
   });
 
+  const sidewalkEmissive = isMorningCity
+    ? '#ffd97a'
+    : isNightSkyline
+      ? '#48d2ff'
+      : '#c45eff';
+  const sidewalkEmissiveIntensity = has360Skybox ? 0.56 : 0.62;
+  const buildingColor = isMorningCity
+    ? '#7a7284'
+    : isNightSkyline
+      ? '#56678f'
+      : '#282144';
+  const buildingEmissiveIntensity = isMorningCity ? 0.68 : isNightSkyline ? 0.76 : 0.58;
+  const mistColor = isMorningCity ? '#d9a452' : isNightSkyline ? '#2a6bc4' : '#7c1fb8';
+  const mistOpacity = isMorningCity ? 0.16 : isNightSkyline ? 0.17 : 0.18;
+
   return (
     <group>
       {/* Left & Right Raised Sidewalks with curbs following the road spline (2 draw calls total) */}
@@ -1663,8 +1809,8 @@ function NeonCityScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<Wo
         <meshStandardMaterial
           map={sidewalkTextures.map}
           emissiveMap={sidewalkTextures.emissiveMap}
-          emissive="#c45eff"
-          emissiveIntensity={0.62}
+          emissive={sidewalkEmissive}
+          emissiveIntensity={sidewalkEmissiveIntensity}
           roughness={0.68}
           metalness={0.28}
           polygonOffset
@@ -1676,8 +1822,8 @@ function NeonCityScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<Wo
         <meshStandardMaterial
           map={sidewalkTextures.map}
           emissiveMap={sidewalkTextures.emissiveMap}
-          emissive="#c45eff"
-          emissiveIntensity={0.62}
+          emissive={sidewalkEmissive}
+          emissiveIntensity={sidewalkEmissiveIntensity}
           roughness={0.68}
           metalness={0.28}
           polygonOffset
@@ -1691,24 +1837,26 @@ function NeonCityScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<Wo
         <boxGeometry args={[1, 1, 1]} />
         <meshStandardMaterial
           map={windowTex}
-          color="#282144"
+          color={buildingColor}
           emissiveMap={windowTex}
-          emissive="#ffffff"
-          emissiveIntensity={0.58}
-          roughness={0.55}
-          metalness={0.45}
+          emissive={isMorningCity ? '#fff4d6' : '#ffffff'}
+          emissiveIntensity={buildingEmissiveIntensity}
+          roughness={0.52}
+          metalness={0.42}
         />
       </instancedMesh>
 
-      {/* Low-poly Distant Horizon Skyline Ring fading into fog (frustum-culled 1 draw call) */}
-      <instancedMesh
-        ref={farSkylineRef}
-        args={[undefined, undefined, farSkylineCount]}
-        frustumCulled={false}
-      >
-        <boxGeometry args={[1, 1, 1]} />
-        <meshBasicMaterial color="#1a0d38" />
-      </instancedMesh>
+      {/* Low-poly Distant Horizon Skyline Ring (classic Neon City only; omitted on 360° skybox worlds) */}
+      {!has360Skybox && (
+        <instancedMesh
+          ref={farSkylineRef}
+          args={[undefined, undefined, farSkylineCount]}
+          frustumCulled={false}
+        >
+          <boxGeometry args={[1, 1, 1]} />
+          <meshBasicMaterial color="#1a0d38" />
+        </instancedMesh>
+      )}
 
       {/* Occasional Sidewalk Trash Cans */}
       <instancedMesh
@@ -1717,8 +1865,8 @@ function NeonCityScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<Wo
         frustumCulled={false}
       >
         <meshStandardMaterial
-          color="#3f3670"
-          emissive="#1a1238"
+          color={isMorningCity ? '#6f6982' : isNightSkyline ? '#55658e' : '#3f3670'}
+          emissive={isMorningCity ? '#3a3022' : isNightSkyline ? '#162848' : '#1a1238'}
           emissiveIntensity={0.45}
           roughness={0.38}
           metalness={0.62}
@@ -1739,8 +1887,8 @@ function NeonCityScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<Wo
         frustumCulled={false}
       >
         <meshStandardMaterial
-          color="#3c336b"
-          emissive="#191236"
+          color={isMorningCity ? '#6e6880' : isNightSkyline ? '#52628c' : '#3c336b'}
+          emissive={isMorningCity ? '#382e20' : isNightSkyline ? '#152546' : '#191236'}
           emissiveIntensity={0.45}
           roughness={0.32}
           metalness={0.72}
@@ -1754,14 +1902,14 @@ function NeonCityScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<Wo
         <meshBasicMaterial color="#ffffff" toneMapped={false} />
       </instancedMesh>
 
-      {/* Wide low purple synthwave ground mist banks flanking the skyscrapers */}
+      {/* Wide low synthwave ground mist banks flanking the skyscrapers */}
       <group ref={fogGroupRef}>
         <mesh position={[-52, 0.7, -120]} rotation={[-Math.PI / 2, 0, 0]}>
           <planeGeometry args={[86, 275]} />
           <meshBasicMaterial
-            color="#7c1fb8"
+            color={mistColor}
             transparent
-            opacity={0.18}
+            opacity={mistOpacity}
             depthWrite={false}
             blending={THREE.AdditiveBlending}
           />
@@ -1769,9 +1917,9 @@ function NeonCityScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<Wo
         <mesh position={[52, 0.7, -120]} rotation={[-Math.PI / 2, 0, 0]}>
           <planeGeometry args={[86, 275]} />
           <meshBasicMaterial
-            color="#7c1fb8"
+            color={mistColor}
             transparent
-            opacity={0.18}
+            opacity={mistOpacity}
             depthWrite={false}
             blending={THREE.AdditiveBlending}
           />
@@ -3579,7 +3727,15 @@ export function SceneryThemes({ runtimeRef, sceneryTheme, quality }: SceneryThem
   return (
     <group>
       <UnifiedSynthwaveSky theme={sceneryTheme} runtimeRef={runtimeRef} />
-      {sceneryTheme === 'neon-city' && <NeonCityScenery runtimeRef={runtimeRef} />}
+      {sceneryTheme === 'neon-city' && (
+        <NeonCityScenery runtimeRef={runtimeRef} variant="classic" />
+      )}
+      {sceneryTheme === 'neon-city-night' && (
+        <NeonCityScenery runtimeRef={runtimeRef} variant="night-skyline" />
+      )}
+      {sceneryTheme === 'neon-city-morning' && (
+        <NeonCityScenery runtimeRef={runtimeRef} variant="morning-city" />
+      )}
       {sceneryTheme === 'palm-grove' && <PalmGroveScenery runtimeRef={runtimeRef} />}
       {sceneryTheme === 'cloud-horizon' && (
         <CloudHorizonScenery runtimeRef={runtimeRef} quality={quality} />

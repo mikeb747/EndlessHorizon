@@ -70,6 +70,12 @@ import {
   WORLD_CAMERA_NEAR,
 } from '../world/roadMath';
 import {
+  computeVisibleStepGates,
+  createVisibleStepGateBuffer,
+  extractWorkoutStepBoundaryTimes,
+  MAX_VISIBLE_STEP_GATES,
+} from '../world/stepGateMath';
+import {
   computeDistanceFogRange,
   computeOverlayWeatherTargets,
   createWeatherRuntimeState,
@@ -94,6 +100,8 @@ import {
   createRoadBankUniformArray,
   createRoadProfileUniformArray,
   getUnifiedSkyThemeParams,
+  MORNING_CITY_SKYBOX_PATH,
+  NEON_NIGHT_SKYBOX_PATH,
   packRoadBankUniforms,
   packRoadProfileUniforms,
   ROAD_PROFILE_COUNT,
@@ -2859,4 +2867,71 @@ test('Distance-graded fog keeps close range clear while making far range densely
   assert.ok(denseFog.far < clear.far * 0.42, `Expected far fog much denser than clear (${denseFog.far} vs ${clear.far})`);
   assert.ok(denseFog.far > denseFog.near + 40);
 });
+
+test('Workout step gates appear at every workout step change boundary and align at z=0 on transition', () => {
+  const hiit = parseZwoWorkout(BUILT_IN_HIIT_ZWO, 'hiit.zwo');
+  const boundaries = extractWorkoutStepBoundaryTimes(hiit.timeline, hiit.totalDuration);
+
+  // Every step after step 0 (strictly inside (0, totalDuration)) gets a gate
+  assert.equal(boundaries.length, hiit.timeline.length - 1);
+  assert.ok(boundaries[0] > 0 && boundaries[boundaries.length - 1] < hiit.totalDuration);
+  for (let i = 1; i < boundaries.length; i++) {
+    assert.ok(boundaries[i] > boundaries[i - 1], 'Boundaries must be strictly ascending');
+  }
+
+  // Test exact crossing (z === 0) and approaching (z < 0) at first step change
+  const buf = createVisibleStepGateBuffer(MAX_VISIBLE_STEP_GATES);
+  const speedMps = 14;
+  const b0 = boundaries[0];
+
+  // Far away (120s before first step change -> 1680m ahead): no visible gates
+  assert.equal(computeVisibleStepGates(boundaries, b0 - 120, speedMps, buf), 0);
+  assert.equal(buf[0].strength, 0);
+
+  // 5 seconds before boundary -> gate is exactly at z = -70m with full strength
+  const countApproach = computeVisibleStepGates(boundaries, b0 - 5, speedMps, buf);
+  assert.ok(countApproach >= 1);
+  assert.ok(Math.abs(buf[0].z - -70) < 1e-6, `Expected z=-70, got ${buf[0].z}`);
+  assert.ok(buf[0].strength > 0.9);
+
+  // At exact step transition (elapsed === b0) -> gate is directly at z = 0 with crossing surge > 1
+  const countCross = computeVisibleStepGates(boundaries, b0, speedMps, buf);
+  assert.ok(countCross >= 1);
+  assert.ok(Math.abs(buf[0].z) < 1e-6);
+  assert.ok(buf[0].strength > 1.2);
+
+  // Closely-spaced short intervals (every 4s -> 56m apart) cap cleanly at MAX_VISIBLE_STEP_GATES (4)
+  const rapidBoundaries = [10, 14, 18, 22, 26, 30, 34];
+  const rapidCount = computeVisibleStepGates(rapidBoundaries, 8, speedMps, buf);
+  assert.equal(rapidCount, MAX_VISIBLE_STEP_GATES);
+  assert.equal(buf[0].boundaryTimeSec, 10);
+  assert.equal(buf[3].boundaryTimeSec, 22);
+});
+
+test('Neon Skyline and Morning City worlds clone Neon City with valid 360-degree skybox assets', () => {
+  const nightSky = getUnifiedSkyThemeParams('neon-city-night');
+  const morningSky = getUnifiedSkyThemeParams('neon-city-morning');
+
+  assert.equal(nightSky.shaderIndex, 4);
+  assert.equal(morningSky.shaderIndex, 5);
+  assert.equal(nightSky.skyboxAssetPath, NEON_NIGHT_SKYBOX_PATH);
+  assert.equal(morningSky.skyboxAssetPath, MORNING_CITY_SKYBOX_PATH);
+  assert.ok(nightSky.skyboxGain > 1.0 && morningSky.skyboxGain > 1.0);
+
+  // Verify both local .webp skybox assets exist in public/assets/aistudio/
+  const nightDiskPath = path.resolve(process.cwd(), 'public', NEON_NIGHT_SKYBOX_PATH.replace(/^\/+/, ''));
+  const morningDiskPath = path.resolve(process.cwd(), 'public', MORNING_CITY_SKYBOX_PATH.replace(/^\/+/, ''));
+  assert.ok(fs.existsSync(nightDiskPath), `Missing skybox asset: ${nightDiskPath}`);
+  assert.ok(fs.existsSync(morningDiskPath), `Missing skybox asset: ${morningDiskPath}`);
+
+  // Display names, Neon City gradient parity, and distinct harmonic offsets
+  assert.equal(getSceneryDisplayName('neon-city-night'), 'Neon Skyline');
+  assert.equal(getSceneryDisplayName('neon-city-morning'), 'Morning City');
+  assert.equal(getZoneGradient(6, 'neon-city-night'), 0.32);
+  assert.equal(getZoneGradient(6, 'neon-city-morning'), 0.32);
+  assert.equal(typeof getThemeRootOffset('neon-city-night'), 'number');
+  assert.equal(typeof getThemeRootOffset('neon-city-morning'), 'number');
+});
+
+
 

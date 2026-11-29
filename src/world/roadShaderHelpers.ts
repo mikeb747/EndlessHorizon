@@ -85,21 +85,48 @@ export function packRoadBankUniforms(
   }
 }
 
+export const NEON_NIGHT_SKYBOX_PATH =
+  '/assets/aistudio/neon-city-skyline-at-night-4096x2048_0ad98977.webp';
+export const MORNING_CITY_SKYBOX_PATH =
+  '/assets/aistudio/morning-city-skyline_0f16eefd.webp';
+
 export interface UnifiedSkyThemeParams {
   shaderIndex: number;
   sunBaseElev: number;
   sunAngularRadius: number;
   haloColorHex: string;
+  skyboxAssetPath: string | null;
+  skyboxGain: number;
 }
 
 export function getUnifiedSkyThemeParams(theme: SceneryTheme): UnifiedSkyThemeParams {
   switch (theme) {
+    case 'neon-city-night':
+      return {
+        shaderIndex: 4,
+        sunBaseElev: 0.12,
+        sunAngularRadius: 0.18,
+        haloColorHex: '#56d8ff',
+        skyboxAssetPath: NEON_NIGHT_SKYBOX_PATH,
+        skyboxGain: 1.24,
+      };
+    case 'neon-city-morning':
+      return {
+        shaderIndex: 5,
+        sunBaseElev: 0.08,
+        sunAngularRadius: 0.2,
+        haloColorHex: '#ffdf88',
+        skyboxAssetPath: MORNING_CITY_SKYBOX_PATH,
+        skyboxGain: 1.28,
+      };
     case 'causeway-embankment':
       return {
         shaderIndex: 3,
         sunBaseElev: 0.115,
         sunAngularRadius: 0.2,
         haloColorHex: '#ff925c',
+        skyboxAssetPath: null,
+        skyboxGain: 1.0,
       };
     case 'cloud-horizon':
       return {
@@ -107,6 +134,8 @@ export function getUnifiedSkyThemeParams(theme: SceneryTheme): UnifiedSkyThemePa
         sunBaseElev: 0.125,
         sunAngularRadius: 0.235,
         haloColorHex: '#66e8ff',
+        skyboxAssetPath: null,
+        skyboxGain: 1.0,
       };
     case 'palm-grove':
       return {
@@ -114,6 +143,8 @@ export function getUnifiedSkyThemeParams(theme: SceneryTheme): UnifiedSkyThemePa
         sunBaseElev: 0.115,
         sunAngularRadius: 0.145,
         haloColorHex: '#ff4ab2',
+        skyboxAssetPath: null,
+        skyboxGain: 1.0,
       };
     case 'neon-city':
     default:
@@ -122,6 +153,8 @@ export function getUnifiedSkyThemeParams(theme: SceneryTheme): UnifiedSkyThemePa
         sunBaseElev: 0.13,
         sunAngularRadius: 0.21,
         haloColorHex: '#ff2a9d',
+        skyboxAssetPath: null,
+        skyboxGain: 1.0,
       };
   }
 }

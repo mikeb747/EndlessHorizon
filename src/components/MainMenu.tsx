@@ -10,6 +10,8 @@ import { MiniProfileChart } from './MiniProfileChart';
 
 const THEME_OPTIONS: Array<{ id: SceneryTheme; label: string }> = [
   { id: 'neon-city', label: 'Neon City' },
+  { id: 'neon-city-night', label: 'Neon Skyline' },
+  { id: 'neon-city-morning', label: 'Morning City' },
   { id: 'palm-grove', label: 'Palm Grove' },
   { id: 'cloud-horizon', label: 'Cloud Horizon' },
   { id: 'causeway-embankment', label: 'Island Causeway' },

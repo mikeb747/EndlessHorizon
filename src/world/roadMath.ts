@@ -199,12 +199,20 @@ export const REF_ROAD_SPEED_MPS = 10.0;
  * - Zone 4: Threshold climb (10%)
  * - Zone 5+: Steep mountain climb (22%, and +10% steeper = 32% on Neon City)
  */
+export function isNeonCityTheme(sceneryTheme?: SceneryDisplayId): boolean {
+  return (
+    sceneryTheme === 'neon-city' ||
+    sceneryTheme === 'neon-city-night' ||
+    sceneryTheme === 'neon-city-morning'
+  );
+}
+
 export function getZoneGradient(zoneNumber: number, sceneryTheme?: SceneryDisplayId): number {
   if (zoneNumber <= 1) return 0.0;
   if (zoneNumber === 2) return 0.03;
   if (zoneNumber === 3) return 0.06;
   if (zoneNumber === 4) return 0.1;
-  return sceneryTheme === 'neon-city' ? 0.32 : 0.22;
+  return isNeonCityTheme(sceneryTheme) ? 0.32 : 0.22;
 }
 
 export interface WorkoutElevationProfile {
@@ -642,6 +650,10 @@ export interface WorldRuntimeState {
   liveTargetWatts: number;
   liveTss: number;
   liveZoneHex: string;
+  // Active Workout Step Gate Z positions & reflection intensities for GPU road reflections
+  stepGateZ: Float32Array;
+  stepGateStrength: Float32Array;
+  visibleStepGateCount: number;
   // Adaptive graphics governor scenery instance multiplier (1.0 normal, 0.5 degraded)
   sceneryScale: number;
 }
@@ -694,6 +706,9 @@ export function createWorldRuntime(): WorldRuntimeState {
     liveTargetWatts: 170,
     liveTss: 0,
     liveZoneHex: '#00f0ff',
+    stepGateZ: new Float32Array([-9999, -9999, -9999, -9999]),
+    stepGateStrength: new Float32Array(4),
+    visibleStepGateCount: 0,
     sceneryScale: 1.0,
   };
 }

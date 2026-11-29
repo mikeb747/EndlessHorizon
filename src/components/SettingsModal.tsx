@@ -53,6 +53,16 @@ const SCENERY_OPTIONS: Array<{ id: SceneryTheme; title: string; subtitle: string
     subtitle: 'Striped pink/orange sun, lit skyscrapers, wide sidewalks, purple ground mist',
   },
   {
+    id: 'neon-city-night',
+    title: 'Neon Skyline',
+    subtitle: 'Brighter Neon City boulevard framed by a 360° midnight neon skyline skybox',
+  },
+  {
+    id: 'neon-city-morning',
+    title: 'Morning City',
+    subtitle: 'Brighter Neon City bathed in soft yellow pre-sunrise light with a 360° dawn skyline skybox',
+  },
+  {
     id: 'palm-grove',
     title: 'Palm Grove',
     subtitle: 'Giant double cosmic moon, blazing sunset clouds, silhouetted palms & wet neon highway',
