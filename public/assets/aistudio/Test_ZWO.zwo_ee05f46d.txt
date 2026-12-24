@@ -1,0 +1,14 @@
+<workout_file>
+    <author></author>
+    <name>Test ZWO</name>
+    <description></description>
+    <sportType>bike</sportType>
+    <tags>
+    </tags>
+    <workout>
+        <Warmup Duration="600" PowerLow="0.25" PowerHigh="0.75"/>
+        <SteadyState Duration="300" Power="0.65"/>
+        <SteadyState Duration="3000" Power="0.84"/>
+        <SteadyState Duration="300" Power="0.65"/>
+    </workout>
+</workout_file>

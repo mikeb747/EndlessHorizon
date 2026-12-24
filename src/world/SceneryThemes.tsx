@@ -32,7 +32,11 @@ import {
   sampleRoadBankAtZ,
   WorldRuntimeState,
 } from './roadMath';
-import { getUnifiedSkyThemeParams } from './roadShaderHelpers';
+import {
+  computeFixedBuildingPose,
+  getNeonCityBuildingLayout,
+  getUnifiedSkyThemeParams,
+} from './roadShaderHelpers';
 
 interface SceneryThemesProps {
   runtimeRef: React.MutableRefObject<WorldRuntimeState>;
@@ -180,12 +184,28 @@ function UnifiedSynthwaveSky({
 }) {
   const invalidate = useThree((s) => s.invalidate);
   const loadedTexturesRef = useRef<Map<string, THREE.Texture>>(new Map());
+  const loadedCubemapsRef = useRef<Map<string, THREE.CubeTexture>>(new Map());
 
   const fallbackTexture = useMemo(() => {
     const data = new Uint8Array([16, 28, 54, 255]);
     const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
     tex.needsUpdate = true;
     return tex;
+  }, []);
+
+  const fallbackCubeTexture = useMemo(() => {
+    const c = document.createElement('canvas');
+    c.width = 1;
+    c.height = 1;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#101c36';
+      ctx.fillRect(0, 0, 1, 1);
+    }
+    const cube = new THREE.CubeTexture([c, c, c, c, c, c]);
+    cube.colorSpace = THREE.NoColorSpace;
+    cube.needsUpdate = true;
+    return cube;
   }, []);
 
   const material = useMemo(() => {
@@ -199,6 +219,7 @@ function UnifiedSynthwaveSky({
         uTime: { value: 0 },
         uHorizonElev: { value: -0.01 },
         uWorldYaw: { value: 0 },
+        uSkyboxYawOffset: { value: initial.skyboxYawOffset },
         uSunElev: { value: initial.sunBaseElev },
         uSunRadius: { value: initial.sunAngularRadius },
         uHaloColor: { value: new THREE.Color(initial.haloColorHex) },
@@ -214,6 +235,8 @@ function UnifiedSynthwaveSky({
         uFogFactor: { value: 0 },
         uSkyboxMap: { value: fallbackTexture },
         uUseSkybox: { value: 0 },
+        uSkyboxCube: { value: fallbackCubeTexture },
+        uUseCubemap: { value: 0 },
         uSkyboxGain: { value: initial.skyboxGain },
       },
       vertexShader: `
@@ -230,6 +253,7 @@ function UnifiedSynthwaveSky({
         uniform float uTime;
         uniform float uHorizonElev;
         uniform float uWorldYaw;
+        uniform float uSkyboxYawOffset;
         uniform float uSunElev;
         uniform float uSunRadius;
         uniform vec3 uHaloColor;
@@ -245,6 +269,8 @@ function UnifiedSynthwaveSky({
         uniform float uFogFactor;
         uniform sampler2D uSkyboxMap;
         uniform float uUseSkybox;
+        uniform samplerCube uSkyboxCube;
+        uniform float uUseCubemap;
         uniform float uSkyboxGain;
 
         float hash21(vec2 p) {
@@ -361,8 +387,9 @@ function UnifiedSynthwaveSky({
 
           // Rotate view ray by player's accumulated world heading so the 360° skybox stays anchored
           // in world space rather than following the player turning through corners.
-          float cy = cos(uWorldYaw);
-          float sy = sin(uWorldYaw);
+          float yawTotal = uWorldYaw + uSkyboxYawOffset;
+          float cy = cos(yawTotal);
+          float sy = sin(yawTotal);
           vec3 worldRay = vec3(
             rayDir.x * cy - rayDir.z * sy,
             rayDir.y,
@@ -375,9 +402,16 @@ function UnifiedSynthwaveSky({
           vec3 skyCol;
 
           if (uTheme > 3.5) {
-            // 360° Equirectangular Panorama Skybox (Neon Skyline & Morning City)
-            // Anchor horizon equator (v = 0.5) flush to exact terrain horizon (elev == 0) with zero bottom gap.
-            if (uUseSkybox > 0.5) {
+            // 360° Cubemap (Neon Skyline) or Equirectangular Panorama Skybox (Morning City)
+            // Anchor horizon equator flush to exact terrain horizon (elev == 0) with zero bottom gap.
+            if (uUseCubemap > 0.5) {
+              // The cubemap PNG skyline waterline sits near y = -0.16 below the cube equator;
+              // anchor that waterline flush to the exact terrain horizon (elev == 0) and lift the
+              // glowing skyscraper silhouettes clearly above the roadside buildings with zero gap below.
+              float cubeY = elev * 0.82 - 0.16;
+              vec3 cubeDir = normalize(vec3(worldRay.x, cubeY, worldRay.z));
+              skyCol = textureCube(uSkyboxCube, cubeDir).rgb * uSkyboxGain;
+            } else if (uUseSkybox > 0.5) {
               float eqU = fract(worldAz / 6.2831853 + 0.5);
               float eqPitch = asin(clamp(elev, -1.0, 1.0));
               float eqV = clamp(0.5 + eqPitch / 3.14159265, 0.002, 0.998);
@@ -657,15 +691,66 @@ function UnifiedSynthwaveSky({
         }
       `,
     });
-  }, [fallbackTexture]);
+  }, [fallbackTexture, fallbackCubeTexture]);
 
   useEffect(() => {
     const params = getUnifiedSkyThemeParams(theme);
     material.uniforms.uTheme.value = params.shaderIndex;
     material.uniforms.uSunRadius.value = params.sunAngularRadius;
     material.uniforms.uSkyboxGain.value = params.skyboxGain;
+    material.uniforms.uSkyboxYawOffset.value = params.skyboxYawOffset;
     (material.uniforms.uHaloColor.value as THREE.Color).set(params.haloColorHex);
 
+    let cancelled = false;
+
+    // 1) 6-face OpenGL Cubemap skybox (Neon Skyline)
+    if (params.skyboxCubeFaces) {
+      const cubeKey = params.skyboxCubeFaces.join('|');
+      const cachedCube = loadedCubemapsRef.current.get(cubeKey);
+      material.uniforms.uUseSkybox.value = 0;
+      if (cachedCube) {
+        material.uniforms.uSkyboxCube.value = cachedCube;
+        material.uniforms.uUseCubemap.value = 1;
+        invalidate();
+        return;
+      }
+
+      material.uniforms.uUseCubemap.value = 0;
+      const cubeLoader = new THREE.CubeTextureLoader();
+      const resolvedUrls = params.skyboxCubeFaces.map((p) => resolvePublicAssetUrl(p));
+      cubeLoader.load(
+        resolvedUrls,
+        (cubeTex) => {
+          cubeTex.minFilter = THREE.LinearFilter;
+          cubeTex.magFilter = THREE.LinearFilter;
+          cubeTex.generateMipmaps = false;
+          cubeTex.colorSpace = THREE.NoColorSpace;
+          cubeTex.needsUpdate = true;
+
+          loadedCubemapsRef.current.set(cubeKey, cubeTex);
+          if (!cancelled) {
+            material.uniforms.uSkyboxCube.value = cubeTex;
+            material.uniforms.uUseCubemap.value = 1;
+            invalidate();
+          }
+        },
+        undefined,
+        () => {
+          if (!cancelled) {
+            material.uniforms.uUseCubemap.value = 0;
+          }
+        }
+      );
+
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    material.uniforms.uUseCubemap.value = 0;
+    material.uniforms.uSkyboxCube.value = fallbackCubeTexture;
+
+    // 2) Equirectangular 360° Panorama skybox (Morning City)
     if (!params.skyboxAssetPath) {
       material.uniforms.uUseSkybox.value = 0;
       material.uniforms.uSkyboxMap.value = fallbackTexture;
@@ -682,7 +767,6 @@ function UnifiedSynthwaveSky({
       return;
     }
 
-    let cancelled = false;
     material.uniforms.uUseSkybox.value = 0;
     const loader = new THREE.TextureLoader();
     loader.load(
@@ -714,16 +798,19 @@ function UnifiedSynthwaveSky({
     return () => {
       cancelled = true;
     };
-  }, [theme, material, fallbackTexture, invalidate]);
+  }, [theme, material, fallbackTexture, fallbackCubeTexture, invalidate]);
 
   useEffect(
     () => () => {
       material.dispose();
       fallbackTexture.dispose();
+      fallbackCubeTexture.dispose();
       loadedTexturesRef.current.forEach((tex) => tex.dispose());
       loadedTexturesRef.current.clear();
+      loadedCubemapsRef.current.forEach((cube) => cube.dispose());
+      loadedCubemapsRef.current.clear();
     },
-    [material, fallbackTexture]
+    [material, fallbackTexture, fallbackCubeTexture]
   );
 
   useFrame((state, delta) => {
@@ -1448,8 +1535,9 @@ function NeonCityScenery({
   const isNightSkyline = variant === 'night-skyline';
   const isMorningCity = variant === 'morning-city';
   const has360Skybox = isNightSkyline || isMorningCity;
-  const bldgCount = 86; // 43 per side x 6.8m = 292.4m deep boulevard in 1 single draw call
-  const bldgLaneStep = 6.8;
+  const bldgLayout = useMemo(() => getNeonCityBuildingLayout(variant), [variant]);
+  const bldgCount = bldgLayout.count;
+  const bldgLaneStep = bldgLayout.laneStep;
   const farSkylineCount = 46; // Low-poly distant horizon skyline ring in 1 single draw call
   const trashCount = 8;
   const bikeCount = 6;
@@ -1483,17 +1571,15 @@ function NeonCityScenery({
 
   // Buildings pushed back so every front facade sits cleanly behind the full 3.8m sidewalk
   const bldgSeeds = useMemo(() => {
-    return Array.from({ length: bldgCount }, (_, i) => {
-      const side = i % 2 === 0 ? -1 : 1;
-      const lane = Math.floor(i / 2);
-      const h = 17 + ((i * 7.3) % 28);
-      const w = 4.2 + ((i * 2.1) % 3.8);
-      const d = 4.6 + ((i * 3.7) % 4.4);
-      const jitter = (i * 1.9) % 4.6;
-      const latOffset = computeBuildingCenterOffset(w, NEON_CITY_MIN_BUILDING_FRONT_X, jitter);
-      return { side, slotZ: lane * bldgLaneStep, h, w, d, latOffset };
-    });
-  }, [bldgCount, bldgLaneStep]);
+    return bldgLayout.seeds.map((spec) => ({
+      side: spec.side,
+      slotZ: spec.slotZ,
+      h: spec.h,
+      w: spec.w,
+      d: spec.d,
+      latOffset: computeBuildingCenterOffset(spec.w, NEON_CITY_MIN_BUILDING_FRONT_X, spec.jitter),
+    }));
+  }, [bldgLayout]);
 
   // Low-poly distant horizon metropolis silhouette band fading softly into exponential fog
   const farSkylineSeeds = useMemo(() => {
@@ -1669,21 +1755,23 @@ function NeonCityScenery({
           _sample,
           rt.elevationProfile,
           rt.workoutElapsedSec,
-          rt.freeRideTerrain
+          rt.freeRideTerrain,
+          rt
         );
 
-        const cx = _sample.x + s.side * s.latOffset;
+        const pose = computeFixedBuildingPose(_sample.x, _sample.slopeX, s.side, s.latOffset, s.d);
+        const cx = pose.x;
         const cy = _sample.y + s.h * 0.5 - 1.2;
         if (
           useFrustum &&
-          !isAabbInFrustum(planes, cx, cy, z, s.w * 0.5 + 0.6, s.h * 0.5 + 0.6, s.d * 0.5 + 0.6)
+          !isAabbInFrustum(planes, cx, cy, z, s.w * 0.65 + 0.8, s.h * 0.5 + 0.6, s.d * 0.65 + 0.8)
         ) {
           rt.culledInstances += 1;
           continue;
         }
 
         _dummy.position.set(cx, cy, z);
-        _dummy.rotation.set(0, 0, 0);
+        _dummy.rotation.set(0, pose.yaw, 0);
         _dummy.scale.set(s.w, s.h, s.d);
         _dummy.updateMatrix();
         bldgMeshRef.current.setMatrixAt(visBldg, _dummy.matrix);
@@ -2997,32 +3085,47 @@ function createWaddenWaterTexture(
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#07172c';
+  // Rich coastal ocean-blue/teal base so water reads unmistakably as sea rather than dark terrain
+  const baseGrad = ctx.createLinearGradient(0, 0, 0, h);
+  baseGrad.addColorStop(0, '#0d3f68');
+  baseGrad.addColorStop(0.5, '#12537e');
+  baseGrad.addColorStop(1, '#0d3f68');
+  ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle synthwave tidal sandbar & swell bands
-  for (let i = 0; i < 28; i++) {
-    const hash = Math.sin(i * 37.9 + 4.1) * 43758.5453;
-    const f = hash - Math.floor(hash);
-    const y = (i / 28) * h;
-    const x = f * w;
-    const len = 34 + ((i * 19) % 68);
-    ctx.fillStyle = i % 3 === 0 ? 'rgba(255, 134, 98, 0.24)' : 'rgba(46, 206, 245, 0.28)';
-    ctx.fillRect(x, y, len, 3);
-    if (x + len > w) {
-      ctx.fillRect(0, y, x + len - w, 3);
+  // Layered sinusoidal ocean wave troughs & turquoise sunlit crests (tileable seamlessly in X & Y)
+  for (let row = 0; row < 20; row++) {
+    const baseY = (row / 20) * h;
+    const phase = row * 1.37;
+    ctx.beginPath();
+    for (let x = 0; x <= w; x += 8) {
+      const ang = (x / w) * Math.PI * 2;
+      const y = baseY + Math.sin(ang * 2 + phase) * 4.5 + Math.cos(ang * 3 - phase) * 2.2;
+      if (x === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
     }
+    ctx.strokeStyle = row % 2 === 0 ? 'rgba(64, 212, 245, 0.42)' : 'rgba(14, 42, 74, 0.55)';
+    ctx.lineWidth = row % 2 === 0 ? 3.2 : 5.0;
+    ctx.stroke();
   }
 
-  // Fine water shimmer horizon lines
-  ctx.strokeStyle = 'rgba(72, 186, 232, 0.18)';
-  ctx.lineWidth = 1.5;
-  for (let r = 0; r < 8; r++) {
-    const y = (r / 8) * h + 6;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(w, y);
-    ctx.stroke();
+  // Sparkling sunset-coral & aquamarine surface ripple glints
+  for (let i = 0; i < 42; i++) {
+    const hash = Math.sin(i * 37.9 + 4.1) * 43758.5453;
+    const f = hash - Math.floor(hash);
+    const y = (i / 42) * h;
+    const x = f * w;
+    const len = 18 + ((i * 19) % 44);
+    ctx.fillStyle =
+      i % 4 === 0
+        ? 'rgba(255, 176, 128, 0.42)'
+        : i % 2 === 0
+          ? 'rgba(120, 236, 255, 0.48)'
+          : 'rgba(204, 248, 255, 0.34)';
+    ctx.fillRect(x, y, len, 2.5);
+    if (x + len > w) {
+      ctx.fillRect(0, y, x + len - w, 2.5);
+    }
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -3267,6 +3370,7 @@ function CausewayEmbankmentScenery({
 
         varying vec2 vUv;
         varying float vWaveCrest;
+        varying float vLocalX;
         varying vec3 vWorldPos;
         #include <fog_pars_vertex>
 
@@ -3275,19 +3379,24 @@ function CausewayEmbankmentScenery({
           float speed = 1.6 + uWindStrength * 2.4;
           float dirX = uWindDirX >= 0.0 ? 1.0 : -1.0;
 
+          // Recover exact signed lateral distance from causeway centerline
+          float signedU = (uv.x - 0.5) * 2.0;
+          float localX = sign(signedU) * pow(abs(signedU), 1.65) * 360.0;
+
           // Multi-directional Gerstner-inspired ocean swells crashing along the causeway
           float w1 = sin(pos.x * 0.14 * dirX + pos.z * 0.075 - uTime * speed);
           float w2 = sin(pos.x * 0.28 * dirX - pos.z * 0.14 - uTime * (speed * 1.35));
           float w3 = cos(pos.x * 0.07 + pos.z * 0.21 + uTime * (speed * 0.85));
 
           // Dampen wave lift right under the stone embankment toe so waves lap cleanly without clipping road
-          float edgeClear = smoothstep(5.5, 16.0, abs(pos.x));
+          float edgeClear = smoothstep(5.5, 16.0, abs(localX));
           float swell = (w1 * 0.55 + w2 * 0.30 + w3 * 0.15);
-          float lift = swell * (0.18 + uWaveAmp * 1.45) * edgeClear;
+          float lift = swell * (0.22 + uWaveAmp * 1.45) * edgeClear;
           pos.y += lift;
 
           vUv = uv;
-          vWaveCrest = clamp(swell * 0.5 + 0.5, 0.0, 1.0) * (0.25 + uWaveAmp * 0.75) * edgeClear;
+          vLocalX = localX;
+          vWaveCrest = clamp(swell * 0.5 + 0.5, 0.0, 1.0) * (0.35 + uWaveAmp * 0.65) * edgeClear;
 
           vec4 worldPos = modelMatrix * vec4(pos, 1.0);
           vWorldPos = worldPos.xyz;
@@ -3310,33 +3419,72 @@ function CausewayEmbankmentScenery({
 
         varying vec2 vUv;
         varying float vWaveCrest;
+        varying float vLocalX;
         varying vec3 vWorldPos;
         #include <fog_pars_fragment>
 
         void main() {
-          float lateralDrift = uTime * uWindDirX * (0.04 + uWindStrength * 0.22);
+          float lateralDrift = uTime * uWindDirX * (0.045 + uWindStrength * 0.22);
+          float worldScrollZ = vWorldPos.z + uScrollY * 7.2;
+
+          // Analytical multi-layered ocean ripple normals for crisp animated water sheen
+          float p1 = vWorldPos.x * 0.42 + worldScrollZ * 0.26 - uTime * (1.9 + uWindStrength * 1.4);
+          float p2 = vWorldPos.x * 0.78 - worldScrollZ * 0.54 + uTime * (2.5 + uWindStrength * 1.6);
+          float p3 = vWorldPos.x * 0.18 + worldScrollZ * 0.85 - uTime * 1.35;
+          float dHx = cos(p1) * 0.16 + cos(p2) * 0.11 + cos(p3) * 0.08;
+          float dHz = cos(p1) * 0.11 - cos(p2) * 0.14 + cos(p3) * 0.18;
+          float waveChop = 0.85 + uWaveAmp * 0.95;
+          vec3 N = normalize(vec3(-dHx * waveChop, 1.0, -dHz * waveChop));
+
           vec2 uv1 = vec2(vUv.x * uRepeatX + lateralDrift, vUv.y * uRepeatY + uScrollY);
           vec2 uv2 = vec2(vUv.x * uRepeatX * 0.65 - lateralDrift * 0.6, vUv.y * uRepeatY * 0.85 + uScrollY * 1.15);
-
           vec3 texA = texture2D(uWaterMap, uv1).rgb;
           vec3 texB = texture2D(uWaterMap, uv2).rgb;
-          vec3 deepCol = mix(vec3(0.025, 0.08, 0.16), vec3(0.05, 0.18, 0.28), vWaveCrest);
-          vec3 baseCol = mix(deepCol, (texA * 0.68 + texB * 0.32) * 1.18, 0.58);
 
-          // Animated wind-driven whitecap foam along wave crests & shoreline surge
-          float foamNoise = sin(vWorldPos.x * 0.55 + uTime * 3.1) * cos(vWorldPos.z * 0.38 - uTime * 2.4);
-          float whitecap = smoothstep(0.56, 0.92, vWaveCrest + foamNoise * 0.18 * uWaveAmp);
-          vec3 foamCol = mix(vec3(0.45, 0.86, 0.98), vec3(0.88, 0.96, 1.0), uWaveAmp);
+          // Vivid blue-teal ocean depth gradient (deep cobalt troughs -> translucent turquoise swells)
+          float rippleBand = clamp(sin(p1) * 0.35 + sin(p2) * 0.25 + 0.5, 0.0, 1.0);
+          vec3 troughCol = vec3(0.03, 0.18, 0.36);
+          vec3 swellCol = vec3(0.08, 0.44, 0.64);
+          vec3 seaCol = mix(troughCol, swellCol, clamp(vWaveCrest * 0.65 + rippleBand * 0.45, 0.0, 1.0));
+          vec3 baseCol = mix(seaCol, (texA * 0.62 + texB * 0.38) * 1.32, 0.52);
 
-          // Grazing twilight/storm Fresnel reflection
-          vec3 viewDir = normalize(cameraPosition - vWorldPos);
-          float fresnel = pow(1.0 - clamp(viewDir.y, 0.0, 1.0), 3.0);
-          vec3 skyReflect = mix(vec3(0.42, 0.26, 0.44), vec3(0.14, 0.22, 0.36), uStormDarkness);
-          skyReflect += vec3(0.58, 0.78, 1.0) * uLightningFlash * 1.15;
+          // View vector & Schlick Fresnel reflection of twilight sky + warm sunset horizon
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          float ndotv = clamp(dot(N, V), 0.0, 1.0);
+          float fresnel = 0.06 + 0.94 * pow(1.0 - ndotv, 3.4);
+          vec3 skyReflect = mix(vec3(0.32, 0.66, 0.88), vec3(0.76, 0.42, 0.52), smoothstep(0.0, 0.85, fresnel));
+          skyReflect = mix(skyReflect, vec3(0.16, 0.26, 0.40), uStormDarkness * 0.72);
+          skyReflect += vec3(0.65, 0.84, 1.0) * uLightningFlash * 1.2;
 
-          vec3 col = baseCol * (1.0 - uStormDarkness * 0.32)
-            + foamCol * whitecap * (0.28 + uWaveAmp * 0.62)
-            + skyReflect * fresnel * 0.48;
+          // Sparkling sunset sun-glitter & cool sky specular glints across the ocean ripples
+          vec3 sunDir = normalize(vec3(0.0, 0.22, -1.0));
+          vec3 H = normalize(sunDir + V);
+          float sunSpecBroad = pow(max(dot(N, H), 0.0), 18.0) * (1.0 - uStormDarkness * 0.75);
+          float sunSpecSparkle = pow(max(dot(N, H), 0.0), 96.0) * (1.0 - uStormDarkness * 0.8);
+          vec3 sunGlint = vec3(1.0, 0.66, 0.42) * sunSpecBroad * 0.55 + vec3(1.0, 0.90, 0.72) * sunSpecSparkle * 1.15;
+
+          // Secondary side-water cyan moon/sky shimmer so left & right sea always reads as rippling liquid
+          vec3 skyLightDir = normalize(vec3(sign(vLocalX) * 0.35, 0.45, -0.82));
+          vec3 H2 = normalize(skyLightDir + V);
+          float aquaGlint = pow(max(dot(N, H2), 0.0), 28.0);
+          vec3 sideShimmer = vec3(0.38, 0.88, 1.0) * aquaGlint * 0.42;
+
+          // Lapping white-cyan shoreline surf foam right along BOTH sides of the stone causeway toe
+          float shoreDist = abs(vLocalX) - 9.8;
+          float shoreWave = sin(worldScrollZ * 0.32 - uTime * 2.4 + abs(vLocalX) * 0.45) * 0.5 + 0.5;
+          float shoreSurf = exp(-max(0.0, shoreDist) * 0.48) * smoothstep(-1.2, 0.6, shoreDist);
+          float shoreFoam = shoreSurf * (0.48 + 0.52 * shoreWave);
+          float secondaryRibbon = exp(-pow(shoreDist - 3.6 - shoreWave * 1.6, 2.0) * 0.85) * 0.45;
+
+          // Open-ocean animated wind-driven whitecap crests
+          float foamNoise = sin(vWorldPos.x * 0.55 + uTime * 3.1) * cos(worldScrollZ * 0.38 - uTime * 2.4);
+          float whitecap = smoothstep(0.50, 0.88, vWaveCrest + foamNoise * 0.22 * (0.35 + uWaveAmp));
+          vec3 foamCol = mix(vec3(0.68, 0.94, 1.0), vec3(0.95, 0.98, 1.0), 0.5 + uWaveAmp * 0.5);
+
+          vec3 col = mix(baseCol, skyReflect, fresnel * 0.56) * (1.0 - uStormDarkness * 0.28)
+            + sunGlint
+            + sideShimmer
+            + foamCol * clamp(shoreFoam * 0.72 + secondaryRibbon + whitecap * (0.32 + uWaveAmp * 0.58), 0.0, 0.92);
 
           gl_FragColor = vec4(col, 1.0);
           #include <fog_fragment>

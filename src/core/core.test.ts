@@ -66,6 +66,7 @@ import {
   sampleRoadAtZ,
   sampleRoadBankAtZ,
   SKY_DOME_RADIUS,
+  stepSmoothWorldHeading,
   updateRoadCurveLut,
   WORLD_CAMERA_NEAR,
 } from '../world/roadMath';
@@ -97,10 +98,13 @@ import {
   GraphicsGovernor,
 } from '../world/graphicsGovernor';
 import {
+  computeFixedBuildingPose,
   createRoadBankUniformArray,
   createRoadProfileUniformArray,
+  getNeonCityBuildingLayout,
   getUnifiedSkyThemeParams,
   MORNING_CITY_SKYBOX_PATH,
+  NEON_NIGHT_CUBEMAP_FACES,
   NEON_NIGHT_SKYBOX_PATH,
   packRoadBankUniforms,
   packRoadProfileUniforms,
@@ -2933,5 +2937,162 @@ test('Neon Skyline and Morning City worlds clone Neon City with valid 360-degree
   assert.equal(typeof getThemeRootOffset('neon-city-morning'), 'number');
 });
 
+test('Circuit de Monaco and F1 tracks eliminate background left-right wobble via smooth curvature, temporal horizon damping, and smooth skybox yaw', () => {
+  const monaco = buildActiveGpsRoute({ presetId: 'f1-monaco', targetDistanceKm: 15 });
+  assert.ok(monaco);
 
+  // 1) Curvature LUT is smooth (low second-difference roughness, zero vertex-comb pulsation)
+  let sumAbsD2k = 0;
+  for (let i = 1; i < monaco.curvatureLut.length - 1; i++) {
+    sumAbsD2k += Math.abs(
+      monaco.curvatureLut[i + 1] - 2 * monaco.curvatureLut[i] + monaco.curvatureLut[i - 1]
+    );
+  }
+  assert.ok(
+    sumAbsD2k < 0.6,
+    `Expected smooth Monaco curvature LUT (sum |d²k| < 0.6), got ${sumAbsD2k.toFixed(3)}`
+  );
+
+  // 2) Far-horizon road offset x(-220) has minimal left-right direction reversals over 1.5 km
+  const rt = createWorldRuntime();
+  rt.gpsRoute = monaco;
+  const sample = { x: 0, y: 0, slopeX: 0, slopeY: 0 };
+  let prevX = 0;
+  let prevDir = 0;
+  let reversals = 0;
+  for (let d = 0; d < 1500; d += 5) {
+    rt.distance = d;
+    updateRoadCurveLut(rt, d === 0 ? 0 : 0.5);
+    sampleRoadAtZ(d, -220, sample, null, 0, null, rt);
+    if (d > 0) {
+      const dx = sample.x - prevX;
+      if (Math.abs(dx) > 0.5) {
+        const dir = Math.sign(dx);
+        if (prevDir !== 0 && dir !== prevDir) reversals++;
+        prevDir = dir;
+      }
+    }
+    prevX = sample.x;
+  }
+  assert.ok(
+    reversals <= 10,
+    `Expected <= 10 far-horizon lateral reversals on Monaco over 1.5 km, got ${reversals}`
+  );
+
+  // 3) Smooth 360° world heading damps abrupt turn-rate flips without instant yaw-whip
+  const rtYaw = createWorldRuntime();
+  stepSmoothWorldHeading(rtYaw, 0.08, true, 10, 0.016);
+  const firstStepRate = rtYaw.smoothedTurnRate;
+  assert.ok(firstStepRate > 0 && firstStepRate < 0.01, `Expected damped turn rate onset, got ${firstStepRate}`);
+  // Abrupt sign flip does not instantaneously reverse smoothedTurnRate in a single 16ms frame
+  for (let i = 0; i < 60; i++) {
+    stepSmoothWorldHeading(rtYaw, 0.08, true, 10, 0.016);
+  }
+  const steadyRightRate = rtYaw.smoothedTurnRate;
+  stepSmoothWorldHeading(rtYaw, -0.08, true, 10, 0.016);
+  assert.ok(
+    rtYaw.smoothedTurnRate > 0 && rtYaw.smoothedTurnRate < steadyRightRate,
+    `Expected smooth turn-rate transition on reversal, got ${rtYaw.smoothedTurnRate}`
+  );
+});
+
+test('Neon Skyline uses 6-face cubemap, Neon Skyline & Morning City apply sparse/shorter buildings, and buildings stay road-aligned on curves', () => {
+  // 1) Neon Skyline 6-face OpenGL cubemap faces all exist on disk and are configured on the sky theme
+  const nightSky = getUnifiedSkyThemeParams('neon-city-night');
+  assert.ok(nightSky.skyboxCubeFaces, 'Expected skyboxCubeFaces on neon-city-night');
+  assert.equal(nightSky.skyboxCubeFaces.length, 6);
+  assert.deepEqual(nightSky.skyboxCubeFaces, NEON_NIGHT_CUBEMAP_FACES);
+  assert.ok(Math.abs((nightSky.skyboxYawOffset ?? 0) - Math.PI * 0.5) < 1e-6);
+  for (const facePath of NEON_NIGHT_CUBEMAP_FACES) {
+    const diskPath = path.resolve(process.cwd(), 'public', facePath.replace(/^\/+/, ''));
+    assert.ok(fs.existsSync(diskPath), `Missing cubemap face asset: ${diskPath}`);
+  }
+
+  // Morning City continues using its equirectangular pre-sunrise panorama
+  const morningSky = getUnifiedSkyThemeParams('neon-city-morning');
+  assert.equal(morningSky.skyboxCubeFaces, null);
+  assert.equal(morningSky.skyboxAssetPath, MORNING_CITY_SKYBOX_PATH);
+
+  // 2) Building sparsity & height distribution
+  const classic = getNeonCityBuildingLayout('classic');
+  const night = getNeonCityBuildingLayout('night-skyline');
+  const morning = getNeonCityBuildingLayout('morning-city');
+
+  assert.equal(classic.count, 86);
+  assert.equal(classic.seeds.length, 86);
+  assert.ok(classic.seeds.every((s) => s.heightScale === 1));
+
+  // Neon Skyline: ~half as many buildings (~2x gaps), and 50% of buildings half as tall
+  assert.equal(night.count, 44);
+  assert.ok(night.laneStep > classic.laneStep * 1.8, `Expected wider building gaps on Neon Skyline`);
+  const nightHalfTall = night.seeds.filter((s) => Math.abs(s.heightScale - 0.5) < 1e-6).length;
+  const nightFullTall = night.seeds.filter((s) => Math.abs(s.heightScale - 1.0) < 1e-6).length;
+  assert.equal(nightHalfTall, 22, 'Expected exactly 50% of Neon Skyline buildings at 0.5 height');
+  assert.equal(nightFullTall, 22, 'Expected remaining 50% of Neon Skyline buildings at 1.0 height');
+
+  // Morning City: ~25% as many buildings (~4x gaps), all 25%-50% of classic height
+  assert.equal(morning.count, 22);
+  assert.ok(morning.laneStep > classic.laneStep * 3.5, `Expected ~4x wider building gaps on Morning City`);
+  for (const s of morning.seeds) {
+    assert.ok(
+      s.heightScale >= 0.25 && s.heightScale <= 0.5,
+      `Expected Morning City heightScale in [0.25, 0.50], got ${s.heightScale}`
+    );
+  }
+
+  // 3) Fixed road-aligned building pose on curves (tangent yaw + safe lateral corner clearance)
+  const straightPose = computeFixedBuildingPose(2.0, 0, 1, 18, 12);
+  assert.equal(straightPose.x, 20.0);
+  assert.ok(Math.abs(straightPose.yaw) < 1e-9);
+
+  const curveRightPose = computeFixedBuildingPose(10.0, 0.5, 1, 18, 12);
+  assert.ok(
+    Math.abs(curveRightPose.yaw - -Math.atan(0.5)) < 1e-6,
+    `Expected yaw = -atan(slopeX), got ${curveRightPose.yaw}`
+  );
+  assert.ok(
+    curveRightPose.x > 10.0 + 18.0,
+    `Expected corner clearance outward on right side of curve, got x=${curveRightPose.x}`
+  );
+
+  const curveLeftPose = computeFixedBuildingPose(10.0, -0.5, -1, 18, 12);
+  assert.ok(
+    Math.abs(curveLeftPose.yaw - -Math.atan(-0.5)) < 1e-6,
+    `Expected yaw = -atan(slopeX) on left curve, got ${curveLeftPose.yaw}`
+  );
+  assert.ok(
+    curveLeftPose.x < 10.0 - 18.0,
+    `Expected corner clearance outward on left side of curve, got x=${curveLeftPose.x}`
+  );
+});
+
+test('parseZwoWorkout parses the attached Test ZWO file (CRLF, empty metadata, optional UTF-8 BOM)', () => {
+  const diskPath = path.resolve(process.cwd(), 'public/assets/aistudio/Test_ZWO.zwo_ee05f46d.txt');
+  assert.ok(fs.existsSync(diskPath), `Missing attached Test ZWO fixture: ${diskPath}`);
+  const rawXml = fs.readFileSync(diskPath, 'utf8');
+
+  const parsed = parseZwoWorkout(rawXml, 'custom-test-zwo', {
+    fallbackName: 'Test ZWO',
+    isCustom: true,
+  });
+  assert.equal(parsed.name, 'Test ZWO');
+  assert.equal(parsed.timeline.length, 4);
+  assert.equal(parsed.totalDuration, 4200);
+  assert.equal(parsed.timeline[0].kind, 'warmup');
+  assert.equal(parsed.timeline[0].duration, 600);
+  assert.equal(parsed.timeline[0].powerLow, 0.25);
+  assert.equal(parsed.timeline[0].powerHigh, 0.75);
+  assert.equal(parsed.timeline[1].duration, 300);
+  assert.equal(parsed.timeline[1].powerLow, 0.65);
+  assert.equal(parsed.timeline[2].duration, 3000);
+  assert.equal(parsed.timeline[2].powerLow, 0.84);
+  assert.equal(parsed.timeline[3].duration, 300);
+  assert.equal(parsed.timeline[3].powerLow, 0.65);
+
+  // Also verify UTF-8 BOM prefix is stripped cleanly
+  const withBom = `\uFEFF${rawXml}`;
+  const parsedBom = parseZwoWorkout(withBom, 'custom-test-zwo-bom', { isCustom: true });
+  assert.equal(parsedBom.name, 'Test ZWO');
+  assert.equal(parsedBom.totalDuration, 4200);
+});
 

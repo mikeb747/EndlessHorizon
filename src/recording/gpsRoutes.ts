@@ -243,8 +243,23 @@ export function compileGpsRoute(
     }
   }
 
-  // Helper to sample physical (eastM, northM) by binary search on cumDistM
-  const sampleXY = (distM: number): [number, number] => {
+  // Helper to sample C1-smooth physical (eastM, northM) via Catmull-Rom spline over polyline
+  // vertices so curvature flows continuously across segments instead of pulsing to zero on chords
+  // and spiking at discrete vertices.
+  const uniqueCount =
+    closedLoop &&
+    n > 2 &&
+    Math.hypot(eastM[n - 1] - eastM[0], northM[n - 1] - northM[0]) < 1e-3
+      ? n - 1
+      : n;
+  const wrapVertexIdx = (idx: number): number => {
+    if (closedLoop) {
+      return ((idx % uniqueCount) + uniqueCount) % uniqueCount;
+    }
+    return Math.max(0, Math.min(n - 1, idx));
+  };
+
+  const sampleSmoothXY = (distM: number): [number, number] => {
     const d = closedLoop
       ? ((distM % safeTargetM) + safeTargetM) % safeTargetM
       : Math.max(0, Math.min(safeTargetM, distM));
@@ -256,19 +271,79 @@ export function compileGpsRoute(
       else hi = mid;
     }
     const segLen = cumDistM[hi] - cumDistM[lo];
-    const t = segLen > 1e-9 ? (d - cumDistM[lo]) / segLen : 0;
+    const u = segLen > 1e-9 ? (d - cumDistM[lo]) / segLen : 0;
+
+    const i0 = wrapVertexIdx(lo - 1);
+    const i1 = wrapVertexIdx(lo);
+    const i2 = wrapVertexIdx(hi);
+    const i3 = wrapVertexIdx(hi + 1);
+
+    // Unit-bisector arc-length Hermite tangents: G1-smooth across vertices and 100% immune
+    // to extreme chord-length ratios (e.g. a 2000m straight entering a tight 40m hairpin apex).
+    const dxCurr = eastM[i2] - eastM[i1];
+    const dyCurr = northM[i2] - northM[i1];
+    const lenCurr = Math.hypot(dxCurr, dyCurr);
+    if (lenCurr < 1e-6) {
+      return [eastM[i1], northM[i1]];
+    }
+    const txCurr = dxCurr / lenCurr;
+    const tyCurr = dyCurr / lenCurr;
+
+    const dxPrev = eastM[i1] - eastM[i0];
+    const dyPrev = northM[i1] - northM[i0];
+    const lenPrev = Math.hypot(dxPrev, dyPrev);
+    let v1x = txCurr;
+    let v1y = tyCurr;
+    if (lenPrev > 1e-6) {
+      const bx = dxPrev / lenPrev + txCurr;
+      const by = dyPrev / lenPrev + tyCurr;
+      const bLen = Math.hypot(bx, by);
+      if (bLen > 1e-4) {
+        v1x = bx / bLen;
+        v1y = by / bLen;
+      }
+    }
+
+    const dxNext = eastM[i3] - eastM[i2];
+    const dyNext = northM[i3] - northM[i2];
+    const lenNext = Math.hypot(dxNext, dyNext);
+    let v2x = txCurr;
+    let v2y = tyCurr;
+    if (lenNext > 1e-6) {
+      const bx = txCurr + dxNext / lenNext;
+      const by = tyCurr + dyNext / lenNext;
+      const bLen = Math.hypot(bx, by);
+      if (bLen > 1e-4) {
+        v2x = bx / bLen;
+        v2y = by / bLen;
+      }
+    }
+
+    const u2 = u * u;
+    const u3 = u2 * u;
+    const m1x = v1x * lenCurr;
+    const m1y = v1y * lenCurr;
+    const m2x = v2x * lenCurr;
+    const m2y = v2y * lenCurr;
+
+    const h00 = 2 * u3 - 3 * u2 + 1;
+    const h10 = u3 - 2 * u2 + u;
+    const h01 = -2 * u3 + 3 * u2;
+    const h11 = u3 - u2;
+
     return [
-      eastM[lo] + (eastM[hi] - eastM[lo]) * t,
-      northM[lo] + (northM[hi] - northM[lo]) * t,
+      h00 * eastM[i1] + h10 * m1x + h01 * eastM[i2] + h11 * m2x,
+      h00 * northM[i1] + h10 * m1y + h01 * northM[i2] + h11 * m2y,
     ];
   };
 
-  // Precompute signed curvature LUT along arc length with a tight window so Fairmont-Hairpin
-  // apexes and tight single-line loops stay razor-sharp in 3D.
+  // Precompute signed curvature LUT along arc length with a tight-yet-smooth window so
+  // Fairmont-Hairpin apexes stay razor-sharp while polyline chord faceting is completely eliminated.
   // Sign convention: + = RIGHT turn (road bends +X), - = LEFT turn (road bends -X)
   const rawCurvatureLut = new Float32Array(CURVATURE_LUT_SAMPLES);
   const curvatureLut = new Float32Array(CURVATURE_LUT_SAMPLES);
-  const windowM = Math.max(5.5, Math.min(14, safeTargetM * 0.0012));
+  const avgChordM = safeTargetM / Math.max(1, uniqueCount);
+  const windowM = Math.max(8.0, Math.min(16, safeTargetM * 0.0022));
 
   for (let i = 0; i < CURVATURE_LUT_SAMPLES; i++) {
     const s = (i / (CURVATURE_LUT_SAMPLES - 1)) * safeTargetM;
@@ -276,9 +351,9 @@ export function compileGpsRoute(
     const sMid = s;
     const sFwd = closedLoop ? s + windowM : Math.min(safeTargetM, s + windowM);
 
-    const [x0, y0] = sampleXY(sBack);
-    const [x1, y1] = sampleXY(sMid);
-    const [x2, y2] = sampleXY(sFwd);
+    const [x0, y0] = sampleSmoothXY(sBack);
+    const [x1, y1] = sampleSmoothXY(sMid);
+    const [x2, y2] = sampleSmoothXY(sFwd);
 
     const dx1 = x1 - x0;
     const dy1 = y1 - y0;
@@ -298,13 +373,18 @@ export function compileGpsRoute(
     }
   }
 
-  // 3-pass [0.25, 0.5, 0.25] binomial smoothing removes discrete polyline vertex kinks
-  // that otherwise ripple into banked road sections, while keeping tight Fairmont hairpins sharp.
+  // Meter-consistent Gaussian smoothing (iterated [0.25, 0.5, 0.25] binomial passes) scaled to
+  // physical LUT spacing & chord length so high-frequency vertex ripples vanish completely
+  // while real tight hairpins (e.g. Monaco Fairmont Hairpin) retain full peak curvature & 30° banking.
+  const dsLut = safeTargetM / Math.max(1, CURVATURE_LUT_SAMPLES - 1);
+  const targetSigmaM = Math.max(10.5, Math.min(18, avgChordM * 0.35));
+  const smoothPasses = Math.max(6, Math.min(48, Math.round(2 * Math.pow(targetSigmaM / Math.max(0.5, dsLut), 2))));
+
   const smoothA = new Float32Array(rawCurvatureLut);
   const smoothB = new Float32Array(CURVATURE_LUT_SAMPLES);
   let src = smoothA;
   let dst = smoothB;
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < smoothPasses; pass++) {
     for (let i = 0; i < CURVATURE_LUT_SAMPLES; i++) {
       const prevIdx = closedLoop
         ? (i - 1 + CURVATURE_LUT_SAMPLES) % CURVATURE_LUT_SAMPLES

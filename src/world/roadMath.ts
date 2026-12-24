@@ -350,6 +350,8 @@ export function setActiveRoadCurveSource(rt: WorldRuntimeState | null): void {
 }
 
 const _bankSmoothScratch = new Float32Array(CURVE_LUT_SAMPLES);
+const _curveTargetX = new Float32Array(CURVE_LUT_SAMPLES);
+const _curveTargetSlopeX = new Float32Array(CURVE_LUT_SAMPLES);
 
 /**
  * Compute road cross-slope banking roll angle (radians) for a given corner curvature.
@@ -393,13 +395,17 @@ export function computeBankedEdgeY(side: -1 | 1, bankRad: number): number {
  * Integrate bounded GPS Art / F1 route curvature into the pre-allocated road curve & banking LUTs
  * from local Z = 0 forward to ROAD_Z_FAR and backward to ROAD_Z_NEAR.
  * Tight 180° Fairmont-style hairpins carve sharply with up to 30° banking while remaining non-folding.
+ * When `dt > 0`, applies distance-graded temporal smoothing to the far horizon curve so distant
+ * background scenery glides steadily without left-right wobble through rapid chicanes.
  */
-export function updateRoadCurveLut(rt: WorldRuntimeState): void {
+export function updateRoadCurveLut(rt: WorldRuntimeState, dt = 0): void {
   const route = rt.gpsRoute;
   if (!route) {
     rt.curveLutReady = false;
     rt.currentCurvature = 0;
     rt.curveLutBank.fill(0);
+    rt.lastCurveRouteId = null;
+    rt.lastCurveDist = rt.distance;
     return;
   }
 
@@ -432,8 +438,8 @@ export function updateRoadCurveLut(rt: WorldRuntimeState): void {
       prevSlope = slope;
       prevAhead = ahead;
     }
-    rt.curveLutX[i] = x;
-    rt.curveLutSlopeX[i] = prevSlope;
+    _curveTargetX[i] = x;
+    _curveTargetSlopeX[i] = prevSlope;
     rt.curveLutBank[i] = computeRoadBankAngle(kSample);
   }
 
@@ -458,9 +464,32 @@ export function updateRoadCurveLut(rt: WorldRuntimeState): void {
       prevSlope = slope;
       prevBehind = behind;
     }
-    rt.curveLutX[i] = x;
-    rt.curveLutSlopeX[i] = prevSlope;
+    _curveTargetX[i] = x;
+    _curveTargetSlopeX[i] = prevSlope;
     rt.curveLutBank[i] = computeRoadBankAngle(kSample);
+  }
+
+  const canBlendTemporally =
+    dt > 0 &&
+    rt.curveLutReady &&
+    rt.lastCurveRouteId === route.id &&
+    Math.abs(rt.distance - rt.lastCurveDist) < 20;
+
+  if (canBlendTemporally) {
+    const safeDt = Math.min(0.1, dt);
+    for (let i = 0; i < n; i++) {
+      const z = ROAD_Z_NEAR - i * dz;
+      const distRatio = Math.min(1, Math.abs(z) / 185);
+      const smoothFar = distRatio * distRatio * (3 - 2 * distRatio);
+      // Responsive near the rider (15/s), silky low-pass in the far background (2.6/s)
+      const rate = 15.0 - smoothFar * 12.4;
+      const alpha = 1 - Math.exp(-rate * safeDt);
+      rt.curveLutX[i] += (_curveTargetX[i] - rt.curveLutX[i]) * alpha;
+      rt.curveLutSlopeX[i] += (_curveTargetSlopeX[i] - rt.curveLutSlopeX[i]) * alpha;
+    }
+  } else {
+    rt.curveLutX.set(_curveTargetX);
+    rt.curveLutSlopeX.set(_curveTargetSlopeX);
   }
 
   // 10-pass zero-allocation spatial Gaussian smooth on road bank angles (~19m transition envelope)
@@ -476,9 +505,38 @@ export function updateRoadCurveLut(rt: WorldRuntimeState): void {
     bankLut.set(_bankSmoothScratch);
   }
 
-  // Look slightly ahead (+6m) so cyclist lean anticipates the hairpin apex crisply
-  rt.currentCurvature = sampleCompiledRouteCurvature(route, rt.distance + 6);
+  // Smooth 3-point look-ahead average so cyclist lean & skybox turn rate anticipate corners smoothly
+  const k0 = sampleCompiledRouteCurvature(route, rt.distance);
+  const k6 = sampleCompiledRouteCurvature(route, rt.distance + 6);
+  const k12 = sampleCompiledRouteCurvature(route, rt.distance + 12);
+  rt.currentCurvature = k0 * 0.25 + k6 * 0.5 + k12 * 0.25;
+  rt.lastCurveRouteId = route.id;
+  rt.lastCurveDist = rt.distance;
   rt.curveLutReady = true;
+}
+
+/**
+ * Smoothly integrate 360° world-anchored skybox yaw heading (radians) from instantaneous road curvature.
+ * Compensates for the 2.05x in-game visual curvature boost on GPS/F1 routes (so skybox compass rotation
+ * matches true 1:1 track heading) and low-pass filters turn rate to prevent left-right horizon wobble.
+ */
+export function stepSmoothWorldHeading(
+  rt: WorldRuntimeState,
+  activeCurvature: number,
+  isGpsRoute: boolean,
+  speedMps: number,
+  dt: number
+): number {
+  const safeDt = Math.max(0, Math.min(0.1, dt));
+  const safeK = Number.isFinite(activeCurvature) ? activeCurvature : 0;
+  const safeSpeed = Math.max(0, Number.isFinite(speedMps) ? speedMps : 0);
+
+  // GPS/F1 curvatureLut is boosted ~2.05x for dramatic corners; scale by 0.48 for true 1:1 compass yaw
+  const targetTurnRate = isGpsRoute ? safeK * 0.48 : safeK * 0.22;
+  const alpha = 1 - Math.exp(-2.6 * safeDt);
+  rt.smoothedTurnRate += (targetTurnRate - rt.smoothedTurnRate) * alpha;
+  rt.worldHeadingRad += rt.smoothedTurnRate * safeSpeed * safeDt;
+  return rt.worldHeadingRad;
 }
 
 /**
@@ -630,8 +688,11 @@ export interface WorldRuntimeState {
   curveLutSlopeX: Float32Array;
   curveLutBank: Float32Array;
   currentCurvature: number;
-  // 360° world-anchored skybox yaw heading (radians) & minimum terrain horizon ray elevation
+  lastCurveRouteId: string | null;
+  lastCurveDist: number;
+  // 360° world-anchored skybox yaw heading (radians), smoothed turn rate & terrain horizon elevation
   worldHeadingRad: number;
+  smoothedTurnRate: number;
   horizonElevRad: number;
   // Dynamic in-game weather cycle runtime state (zero per-frame allocations)
   weather: WeatherRuntimeState;
@@ -690,7 +751,10 @@ export function createWorldRuntime(): WorldRuntimeState {
     curveLutSlopeX: new Float32Array(CURVE_LUT_SAMPLES),
     curveLutBank: new Float32Array(CURVE_LUT_SAMPLES),
     currentCurvature: 0,
+    lastCurveRouteId: null,
+    lastCurveDist: 0,
     worldHeadingRad: 0,
+    smoothedTurnRate: 0,
     horizonElevRad: -0.012,
     weather: createWeatherRuntimeState(),
     frustumPlanes: new Float32Array(24),

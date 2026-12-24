@@ -106,6 +106,7 @@ function parseAttributes(attrString: string): Record<string, string> {
  */
 function parseXmlTree(xml: string): XmlElementNode | null {
   const cleaned = xml
+    .replace(/^\uFEFF/, '')
     .replace(/<\?[\s\S]*?\?>/g, '')
     .replace(/<!--[\s\S]*?-->/g, '')
     .trim();

@@ -225,20 +225,34 @@ export function RideScreen() {
       data-minimal-mode={minimalMode ? 'on' : 'off'}
       data-modal-open={activeModal ?? 'none'}
     >
-      {/* Top Full-Width Thick Neon-Bordered Telemetry HUD */}
-      <TopHud />
+      {/* Responsive Ride Grid:
+          - Desktop (md+): LeftPanel (Session Stats top-left + Workout Steps) spans all 3 rows on the left,
+            while TopHud, 3D World, and HistoryGraph share the exact same width on the right so toggling
+            the graph never shrinks the Workout Steps pane.
+          - Mobile (<md): TopHud & HistoryGraph span full width with the 56px LeftPanel rail beside 3D World. */}
+      <div className="flex-1 min-h-0 grid grid-cols-[56px_minmax(0,1fr)] md:grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] gap-2 overflow-hidden">
+        {/* Top Telemetry HUD */}
+        <div className="col-span-2 md:col-span-1 md:col-start-2 row-start-1 min-w-0">
+          <TopHud />
+        </div>
 
-      {/* Middle Row: Left Column (Stats + Workout Steps) + Center/Right 3D Neon World (or Minimal HUD) */}
-      <div className="flex-1 min-h-0 flex gap-2 overflow-hidden">
-        <LeftPanel />
+        {/* Left Column: Top-Left Session Stats + Full-Height Workout Steps (desktop) / Icon Rail (mobile) */}
+        <div className="col-start-1 row-start-2 md:row-start-1 md:row-span-3 min-h-0 h-full">
+          <LeftPanel />
+        </div>
 
-        <div className="flex-1 min-w-0 min-h-0 rounded-lg overflow-hidden border-2 border-cyan-500/45 shadow-[0_0_20px_rgba(0,240,255,0.16)]">
+        {/* 3D Neon World (or Minimal HUD) */}
+        <div className="col-start-2 row-start-2 min-w-0 min-h-0 rounded-lg overflow-hidden border-2 border-cyan-500/45 shadow-[0_0_20px_rgba(0,240,255,0.16)]">
           {minimalMode ? <MinimalRideViewport /> : <NeonWorldCanvas />}
         </div>
-      </div>
 
-      {/* Bottom Power & Heart Rate History Graph (collapsible so 3D world expands) */}
-      {showGraph && <HistoryGraph />}
+        {/* Bottom Power & Heart Rate History Graph (same width as TopHud & 3D World on md+) */}
+        {showGraph && (
+          <div className="col-span-2 md:col-span-1 md:col-start-2 row-start-3 min-w-0">
+            <HistoryGraph />
+          </div>
+        )}
+      </div>
 
       {/* Bottom Touch-Friendly Controls Bar */}
       <ControlsBar />

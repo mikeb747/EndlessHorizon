@@ -45,11 +45,11 @@ export function TopHud() {
 
   return (
     <header
-      className="hud-container neon-frame-hud rounded-lg px-3 sm:px-5 py-2 sm:py-2.5 shrink-0"
+      className="hud-container neon-frame-hud rounded-lg px-3 sm:px-5 py-2 shrink-0"
       aria-label="Live Ride Telemetry HUD"
     >
       {/* Row 1: Three big readouts — HEART RATE (left), POWER 3s AVG (center largest), CADENCE (right) */}
-      <div className="grid grid-cols-3 items-end gap-2 pb-2">
+      <div className="grid grid-cols-3 items-end gap-2 pb-1.5">
         {/* Heart Rate (Left) */}
         <div className="flex flex-col items-start justify-end min-w-0">
           <span className="text-[11px] sm:text-xs font-bold tracking-[0.16em] text-pink-300/90 uppercase whitespace-nowrap">
@@ -58,7 +58,7 @@ export function TopHud() {
           <div className="flex items-baseline gap-1.5">
             <span
               className="font-display font-extrabold tabular-nums leading-none text-pink-400 text-glow-magenta"
-              style={{ fontSize: 'clamp(1.75rem, 4.4cqi, 3.25rem)' }}
+              style={{ fontSize: 'clamp(1.65rem, 4.1cqi, 3.0rem)' }}
               data-testid="hud-hr"
             >
               {hrStatus.status === 'connected' ? heartRate : '--'}
@@ -72,7 +72,7 @@ export function TopHud() {
           <div className="flex items-baseline gap-1.5">
             <span
               className="font-display font-extrabold tabular-nums leading-none text-white text-glow-cyan"
-              style={{ fontSize: 'clamp(2.35rem, 6.2cqi, 4.35rem)' }}
+              style={{ fontSize: 'clamp(2.2rem, 5.6cqi, 3.9rem)' }}
               data-testid="hud-power"
             >
               {power3sAvg}
@@ -92,7 +92,7 @@ export function TopHud() {
           <div className="flex items-baseline gap-1.5">
             <span
               className="font-display font-extrabold tabular-nums leading-none text-cyan-300 text-glow-cyan"
-              style={{ fontSize: 'clamp(1.75rem, 4.4cqi, 3.25rem)' }}
+              style={{ fontSize: 'clamp(1.65rem, 4.1cqi, 3.0rem)' }}
               data-testid="hud-cadence"
             >
               {cadence}

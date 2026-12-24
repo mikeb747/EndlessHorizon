@@ -107,14 +107,24 @@ export function WorkoutLibrary() {
     e: ChangeEvent<HTMLInputElement>,
     preserveRelativeSubfolders: boolean
   ) => {
-    const fileList = e.target.files;
+    // Snapshot the live FileList BEFORE resetting input.value, otherwise browsers empty it.
+    const selectedFiles = Array.from(e.target.files ?? []);
     e.target.value = '';
-    if (!fileList || fileList.length === 0) return;
+    if (selectedFiles.length === 0) return;
 
     const payloads: Array<{ relativePath: string; xml: string }> = [];
-    for (const file of Array.from(fileList)) {
-      if (!/\.(zwo|xml)$/i.test(file.name)) continue;
-      const xml = await file.text();
+    let readErrors = 0;
+    for (const file of selectedFiles) {
+      const hasZwoExt = /\.(zwo|xml)$/i.test(file.name);
+      if (preserveRelativeSubfolders && !hasZwoExt) continue;
+      let xml = '';
+      try {
+        xml = await file.text();
+      } catch {
+        readErrors += 1;
+        continue;
+      }
+      if (!hasZwoExt && !/<workout_file\b|<workout\b/i.test(xml)) continue;
       const rel =
         preserveRelativeSubfolders &&
         'webkitRelativePath' in file &&
@@ -126,17 +136,24 @@ export function WorkoutLibrary() {
     }
 
     if (payloads.length === 0) {
-      setImportBanner('No .zwo workout files were found in the selected items.');
+      setImportBanner(
+        readErrors > 0
+          ? 'Could not read the selected workout file(s).'
+          : 'No .zwo workout files were found in the selected items.'
+      );
       return;
     }
 
     const res = importWorkoutFiles(payloads, currentFolder);
     if (res.importedCount > 0) {
       if (res.firstImportedId) setPreviewId(res.firstImportedId);
+      setSelectedTag('All');
+      setQuery('');
+      const totalSkipped = res.skippedCount + readErrors;
       setImportBanner(
         `Imported ${res.importedCount} workout${res.importedCount === 1 ? '' : 's'}${
           currentFolder ? ` into ${currentFolder}` : ''
-        }${res.skippedCount > 0 ? ` (${res.skippedCount} skipped)` : ''}.`
+        }${totalSkipped > 0 ? ` (${totalSkipped} skipped)` : ''}.`
       );
     } else {
       setImportBanner('Could not parse the selected .zwo files.');
@@ -196,7 +213,7 @@ export function WorkoutLibrary() {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".zwo,.xml"
+        accept=".zwo,.xml,application/xml,text/xml"
         multiple
         onChange={(e) => void handleImportFiles(e, false)}
         className="hidden"
@@ -238,7 +255,7 @@ export function WorkoutLibrary() {
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="hidden md:flex min-h-[48px] px-3.5 rounded-md bg-[#110e2d] border border-cyan-500/40 text-slate-200 hover:bg-cyan-500/20 text-xs font-display font-bold uppercase tracking-wider items-center gap-2 whitespace-nowrap"
+            className="flex min-h-[48px] px-3 sm:px-3.5 rounded-md bg-[#110e2d] border border-cyan-500/40 text-slate-200 hover:bg-cyan-500/20 text-xs font-display font-bold uppercase tracking-wider items-center gap-2 whitespace-nowrap"
             data-testid="btn-import-zwo"
             title="Import .zwo files into the current folder"
           >

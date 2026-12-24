@@ -24,8 +24,9 @@ export interface F1TrackDefinition {
 
 /**
  * Normalize raw circuit control coordinates into conformal East (+X) / North (+Y in [0..1])
- * and apply gentle chordal Catmull-Rom refinement between widely spaced points while
- * preserving tight hairpin apexes cleanly.
+ * and apply centripetal Catmull-Rom (alpha = 0.5) refinement between control points.
+ * Centripetal parameterization eliminates cusps, overshoots, and S-wiggle inflections
+ * where long straights meet tight chicanes or hairpins (e.g. Monaco Fairmont & Nouvelle Chicane).
  */
 function buildCircuitPolyline(rawPairs: ReadonlyArray<readonly [number, number]>): readonly NormalizedPoint[] {
   const n = rawPairs.length;
@@ -38,28 +39,37 @@ function buildCircuitPolyline(rawPairs: ReadonlyArray<readonly [number, number]>
     const p2 = rawPairs[(i + 1) % n];
     const p3 = rawPairs[(i + 2) % n];
 
-    const segLen = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
-    const steps = Math.max(2, Math.min(8, Math.round(segLen * 32)));
+    const d01 = Math.max(1e-4, Math.hypot(p1[0] - p0[0], p1[1] - p0[1]));
+    const d12 = Math.max(1e-4, Math.hypot(p2[0] - p1[0], p2[1] - p1[1]));
+    const d23 = Math.max(1e-4, Math.hypot(p3[0] - p2[0], p3[1] - p2[1]));
+
+    // Centripetal knot intervals (alpha = 0.5 -> sqrt of chord length)
+    const t0 = 0;
+    const t1 = t0 + Math.sqrt(d01);
+    const t2 = t1 + Math.sqrt(d12);
+    const t3 = t2 + Math.sqrt(d23);
+
+    const steps = Math.max(6, Math.min(20, Math.round(d12 * 96)));
 
     for (let s = 0; s < steps; s++) {
-      const t = s / steps;
-      const t2 = t * t;
-      const t3 = t2 * t;
-      // Tension 0.35 keeps hairpins crisp without overshoot loops
-      const m1x = 0.35 * (p2[0] - p0[0]);
-      const m1y = 0.35 * (p2[1] - p0[1]);
-      const m2x = 0.35 * (p3[0] - p1[0]);
-      const m2y = 0.35 * (p3[1] - p1[1]);
+      const t = t1 + (s / steps) * (t2 - t1);
 
-      const h00 = 2 * t3 - 3 * t2 + 1;
-      const h10 = t3 - 2 * t2 + t;
-      const h01 = -2 * t3 + 3 * t2;
-      const h11 = t3 - t2;
+      const a1x = ((t1 - t) / (t1 - t0)) * p0[0] + ((t - t0) / (t1 - t0)) * p1[0];
+      const a1y = ((t1 - t) / (t1 - t0)) * p0[1] + ((t - t0) / (t1 - t0)) * p1[1];
+      const a2x = ((t2 - t) / (t2 - t1)) * p1[0] + ((t - t1) / (t2 - t1)) * p2[0];
+      const a2y = ((t2 - t) / (t2 - t1)) * p1[1] + ((t - t1) / (t2 - t1)) * p2[1];
+      const a3x = ((t3 - t) / (t3 - t2)) * p2[0] + ((t - t2) / (t3 - t2)) * p3[0];
+      const a3y = ((t3 - t) / (t3 - t2)) * p2[1] + ((t - t2) / (t3 - t2)) * p3[1];
 
-      refined.push({
-        x: h00 * p1[0] + h10 * m1x + h01 * p2[0] + h11 * m2x,
-        y: h00 * p1[1] + h10 * m1y + h01 * p2[1] + h11 * m2y,
-      });
+      const b1x = ((t2 - t) / (t2 - t0)) * a1x + ((t - t0) / (t2 - t0)) * a2x;
+      const b1y = ((t2 - t) / (t2 - t0)) * a1y + ((t - t0) / (t2 - t0)) * a2y;
+      const b2x = ((t3 - t) / (t3 - t1)) * a2x + ((t - t1) / (t3 - t1)) * a3x;
+      const b2y = ((t3 - t) / (t3 - t1)) * a2y + ((t - t1) / (t3 - t1)) * a3y;
+
+      const cx = ((t2 - t) / (t2 - t1)) * b1x + ((t - t1) / (t2 - t1)) * b2x;
+      const cy = ((t2 - t) / (t2 - t1)) * b1y + ((t - t1) / (t2 - t1)) * b2y;
+
+      refined.push({ x: cx, y: cy });
     }
   }
   // Close the circuit cleanly back onto start/finish

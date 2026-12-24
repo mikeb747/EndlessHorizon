@@ -40,6 +40,7 @@ import {
   sampleRoadAtZ,
   sampleRoadBankAtZ,
   setActiveRoadCurveSource,
+  stepSmoothWorldHeading,
   updateRoadCurveLut,
   WORLD_CAMERA_FAR,
   WORLD_CAMERA_NEAR,
@@ -664,25 +665,24 @@ function SceneDriver({
       stepWeatherRuntime(rt.weather, state.weatherMode, dt, state.weatherOverlays);
     }
 
-    // Update GPS Art road curve & 30° banking LUT once per frame so road, sidewalks, props & bike match
-    updateRoadCurveLut(rt);
+    // Update GPS Art road curve & 30° banking LUT once per frame with far-horizon temporal smoothing
+    updateRoadCurveLut(rt, dt);
     setActiveRoadCurveSource(rt.curveLutReady ? rt : null);
 
     // Lock cyclist & ground-ring bank angle 1:1 with the smoothed road deck at z=0 (zero lag = zero clipping)
     const targetBank = rt.curveLutReady ? sampleRoadBankAtZ(rt.distance, 0, rt) : 0;
     rt.currentBankAngle = targetBank;
-    cameraBankRef.current += (targetBank - cameraBankRef.current) * (1 - Math.exp(-5.5 * dt));
+    cameraBankRef.current += (targetBank - cameraBankRef.current) * (1 - Math.exp(-4.2 * dt));
 
     // Smooth banking lean INTO upcoming road curves (right turn -> tilts right, left turn -> tilts left)
     const activeCurvature = rt.curveLutReady
       ? rt.currentCurvature
       : getRoadCurvatureAt(rt.distance);
     const targetLean = computeCornerLeanAngle(activeCurvature, rt.curveLutReady, rt.speedMps);
-    rt.leanAngle += (targetLean - rt.leanAngle) * (1 - Math.exp(-4.0 * dt));
+    rt.leanAngle += (targetLean - rt.leanAngle) * (1 - Math.exp(-2.8 * dt));
 
-    // Integrate 360° world-anchored skybox yaw as the rider turns through corners
-    const turnRate = rt.curveLutReady ? activeCurvature : activeCurvature * 0.22;
-    rt.worldHeadingRad += turnRate * rt.speedMps * dt;
+    // Smoothly integrate 360° world-anchored skybox yaw as the rider turns through corners
+    stepSmoothWorldHeading(rt, activeCurvature, rt.curveLutReady, rt.speedMps, dt);
 
     // Bounded adaptive forward FOV (46°..66°) limits peripheral overdraw while preserving road framing
     const aspect = Math.max(0.45, size.width / Math.max(1, size.height));
@@ -699,12 +699,13 @@ function SceneDriver({
     if (fovChanged) {
       camera.fov = nextFov;
     }
-    camera.position.x += (-rt.leanAngle * 1.15 - camera.position.x) * (1 - Math.exp(-4 * dt));
+    camera.position.x += (-rt.leanAngle * 0.72 - camera.position.x) * (1 - Math.exp(-2.8 * dt));
     camera.position.y += (climbCamY - camera.position.y) * (1 - Math.exp(-5 * dt));
     camera.position.z += (framing.camZ - camera.position.z) * (1 - Math.exp(-5 * dt));
-    camera.lookAt(0, climbLookY, -14);
+    // Track lookAt.x alongside camera.position.x so rider lean never yaws the distant skybox back and forth
+    camera.lookAt(camera.position.x * 0.92, climbLookY, -14);
     if (Math.abs(cameraBankRef.current) > 0.001) {
-      camera.rotateZ(cameraBankRef.current * 0.28);
+      camera.rotateZ(cameraBankRef.current * 0.26);
     }
     if (fovChanged) {
       camera.updateProjectionMatrix();

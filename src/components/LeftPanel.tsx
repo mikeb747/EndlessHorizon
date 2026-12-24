@@ -308,9 +308,9 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
 
   return (
     <div className="flex flex-col gap-2 h-full min-h-0">
-      {/* Box 1: Stats Box (Current Time of Day, TSS, Calories, Elapsed Time, Remaining Time) */}
+      {/* Box 1: Top-Left Corner Session Stats Box (Time of Day, TSS, Calories, Elapsed, Remaining/Distance) */}
       <section
-        className="neon-frame-cyan rounded-lg px-3 py-2 shrink-0 space-y-1.5"
+        className="neon-frame-cyan rounded-lg px-3 py-2 shrink-0 space-y-1"
         aria-label="Session Statistics"
       >
         <div className="flex items-center justify-between border-b border-cyan-500/25 pb-1">
@@ -341,7 +341,7 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
           </div>
         </div>
 
-        <div className="space-y-0.5 border-t border-cyan-500/20 pt-1.5">
+        <div className="space-y-0.5 border-t border-cyan-500/20 pt-1">
           <div className="flex items-center justify-between text-xs">
             <span className="font-bold tracking-[0.1em] text-slate-400 uppercase">Elapsed Time</span>
             <span className="font-display text-sm font-bold tabular-nums text-slate-100" data-testid="stats-elapsed">
@@ -359,7 +359,7 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
         </div>
       </section>
 
-      {/* Box 2: Free Ride Zone & ERG Control OR Scrollable Workout Steps */}
+      {/* Box 2: Free Ride Zone & ERG Control OR Scrollable Workout Steps (never shrinks when graph toggles) */}
       {isFreeRide ? (
         <section
           className="neon-frame-magenta rounded-lg p-2 flex-1 min-h-0 flex flex-col gap-2"

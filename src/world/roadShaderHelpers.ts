@@ -90,12 +90,112 @@ export const NEON_NIGHT_SKYBOX_PATH =
 export const MORNING_CITY_SKYBOX_PATH =
   '/assets/aistudio/morning-city-skyline_0f16eefd.webp';
 
+/** Six 1024x1024 OpenGL cubemap faces (+X, -X, +Y, -Y, +Z, -Z) for Neon Skyline. */
+export const NEON_NIGHT_CUBEMAP_FACES: readonly [string, string, string, string, string, string] = [
+  '/assets/aistudio/px_fd149186.png',
+  '/assets/aistudio/nx_a5f9f61a.png',
+  '/assets/aistudio/py_c5bc2247.png',
+  '/assets/aistudio/ny_4dff345b.png',
+  '/assets/aistudio/pz_5f9ba0c5.png',
+  '/assets/aistudio/nz_5a0a9f5a.png',
+];
+
+export type NeonCityVariantId = 'classic' | 'night-skyline' | 'morning-city';
+
+export interface NeonCityBuildingSeedSpec {
+  side: -1 | 1;
+  slotZ: number;
+  h: number;
+  w: number;
+  d: number;
+  heightScale: number;
+  jitter: number;
+}
+
+export interface NeonCityBuildingLayout {
+  count: number;
+  laneStep: number;
+  seeds: NeonCityBuildingSeedSpec[];
+}
+
+/**
+ * Deterministic building density, gap spacing, and height distribution for Neon City variants:
+ * - classic: 86 dense tall skyscrapers (6.8m spacing, 100% height)
+ * - night-skyline (Neon Skyline): half as many buildings (44, 13.4m spacing), 50% at half height
+ * - morning-city (Morning City): 25% as many buildings (22, 26.6m spacing), all 25%–50% height
+ */
+export function getNeonCityBuildingLayout(variant: NeonCityVariantId): NeonCityBuildingLayout {
+  const count = variant === 'morning-city' ? 22 : variant === 'night-skyline' ? 44 : 86;
+  const laneStep = variant === 'morning-city' ? 26.6 : variant === 'night-skyline' ? 18.5 : 6.8;
+
+  const seeds: NeonCityBuildingSeedSpec[] = [];
+  for (let i = 0; i < count; i++) {
+    const side: -1 | 1 = i % 2 === 0 ? -1 : 1;
+    const lane = Math.floor(i / 2);
+    const baseH = 17 + ((i * 7.3) % 28);
+
+    let heightScale = 1.0;
+    if (variant === 'night-skyline') {
+      // Exactly 50% of buildings are half as tall (interleaved across both sides for skyline rhythm)
+      const isHalfTall = (Math.floor(i / 2) + (i % 2)) % 2 === 0;
+      heightScale = isHalfTall ? 0.5 : 1.0;
+    } else if (variant === 'morning-city') {
+      // Every building is between 25% and 50% of classic height so pre-sunrise skyline dominates
+      const frac = ((i * 7 + 3) % count) / Math.max(1, count - 1);
+      heightScale = 0.25 + frac * 0.25;
+    }
+
+    const h = baseH * heightScale;
+    const w = 4.2 + ((i * 2.1) % 3.8);
+    const d = 4.6 + ((i * 3.7) % 4.4);
+    const jitter = (i * 1.9) % 4.6;
+    // Slight deterministic staggered Z offset on sparse worlds for natural urban gaps
+    const zStagger = variant === 'classic' ? 0 : side === 1 ? laneStep * 0.35 : 0;
+
+    seeds.push({
+      side,
+      slotZ: lane * laneStep + zStagger,
+      h,
+      w,
+      d,
+      heightScale,
+      jitter,
+    });
+  }
+
+  return { count, laneStep, seeds };
+}
+
+/**
+ * Compute world-fixed pose for a roadside building along a curved boulevard:
+ * aligns Y-rotation to the road's local tangent (-atan(slopeX)) so the building stays
+ * locked parallel to the street as the rider turns instead of twisting relative to the road,
+ * and pushes lateral X clearance out slightly on sharp turns so rotated corners never clip sidewalks.
+ */
+export function computeFixedBuildingPose(
+  roadX: number,
+  roadSlopeX: number,
+  side: -1 | 1,
+  latOffset: number,
+  depth: number
+): { x: number; yaw: number } {
+  const safeSlope = Number.isFinite(roadSlopeX) ? roadSlopeX : 0;
+  const yaw = -Math.atan(safeSlope);
+  const cornerClearance = Math.max(0, depth) * 0.45 * Math.abs(Math.sin(yaw));
+  return {
+    x: roadX + side * (latOffset + cornerClearance),
+    yaw,
+  };
+}
+
 export interface UnifiedSkyThemeParams {
   shaderIndex: number;
   sunBaseElev: number;
   sunAngularRadius: number;
   haloColorHex: string;
   skyboxAssetPath: string | null;
+  skyboxCubeFaces: readonly [string, string, string, string, string, string] | null;
+  skyboxYawOffset: number;
   skyboxGain: number;
 }
 
@@ -108,7 +208,10 @@ export function getUnifiedSkyThemeParams(theme: SceneryTheme): UnifiedSkyThemePa
         sunAngularRadius: 0.18,
         haloColorHex: '#56d8ff',
         skyboxAssetPath: NEON_NIGHT_SKYBOX_PATH,
-        skyboxGain: 1.24,
+        skyboxCubeFaces: NEON_NIGHT_CUBEMAP_FACES,
+        // Face the +X dense glowing skyscraper skyline straight ahead down the boulevard at yaw=0
+        skyboxYawOffset: Math.PI * 0.5,
+        skyboxGain: 1.34,
       };
     case 'neon-city-morning':
       return {
@@ -117,6 +220,8 @@ export function getUnifiedSkyThemeParams(theme: SceneryTheme): UnifiedSkyThemePa
         sunAngularRadius: 0.2,
         haloColorHex: '#ffdf88',
         skyboxAssetPath: MORNING_CITY_SKYBOX_PATH,
+        skyboxCubeFaces: null,
+        skyboxYawOffset: 0,
         skyboxGain: 1.28,
       };
     case 'causeway-embankment':
@@ -126,6 +231,8 @@ export function getUnifiedSkyThemeParams(theme: SceneryTheme): UnifiedSkyThemePa
         sunAngularRadius: 0.2,
         haloColorHex: '#ff925c',
         skyboxAssetPath: null,
+        skyboxCubeFaces: null,
+        skyboxYawOffset: 0,
         skyboxGain: 1.0,
       };
     case 'cloud-horizon':
@@ -135,6 +242,8 @@ export function getUnifiedSkyThemeParams(theme: SceneryTheme): UnifiedSkyThemePa
         sunAngularRadius: 0.235,
         haloColorHex: '#66e8ff',
         skyboxAssetPath: null,
+        skyboxCubeFaces: null,
+        skyboxYawOffset: 0,
         skyboxGain: 1.0,
       };
     case 'palm-grove':
@@ -144,6 +253,8 @@ export function getUnifiedSkyThemeParams(theme: SceneryTheme): UnifiedSkyThemePa
         sunAngularRadius: 0.145,
         haloColorHex: '#ff4ab2',
         skyboxAssetPath: null,
+        skyboxCubeFaces: null,
+        skyboxYawOffset: 0,
         skyboxGain: 1.0,
       };
     case 'neon-city':
@@ -154,6 +265,8 @@ export function getUnifiedSkyThemeParams(theme: SceneryTheme): UnifiedSkyThemePa
         sunAngularRadius: 0.21,
         haloColorHex: '#ff2a9d',
         skyboxAssetPath: null,
+        skyboxCubeFaces: null,
+        skyboxYawOffset: 0,
         skyboxGain: 1.0,
       };
   }
