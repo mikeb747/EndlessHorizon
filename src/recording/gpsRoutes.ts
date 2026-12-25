@@ -29,6 +29,7 @@ export type GpsRouteCategory = 'real-world' | 'gps-line-art' | 'f1-tracks';
 
 export type GpsRoutePresetId =
   | 'urashima-loop'
+  | 'custom-gpx'
   | BuiltInLineArtId
   | 'custom-drawing'
   | F1TrackId;
@@ -43,7 +44,7 @@ export const GPS_ROUTE_CATEGORIES: readonly GpsRouteCategoryMeta[] = [
   {
     id: 'real-world',
     name: 'Real World Routes',
-    subtitle: 'Coastal circuits & scenic real-world loops',
+    subtitle: 'Coastal circuits & imported .GPX / .TCX tracks',
   },
   {
     id: 'gps-line-art',
@@ -73,6 +74,12 @@ export const GPS_ROUTE_PRESETS: readonly GpsRoutePresetMeta[] = [
     name: 'Ura-shima Loop',
     subtitle: 'Classic smooth island coastal circuit (~4.4 km laps)',
     defaultLapKm: 4.4,
+  },
+  {
+    id: 'custom-gpx',
+    category: 'real-world',
+    name: 'Imported GPX / TCX Route',
+    subtitle: 'Import any .gpx or .tcx file to ride its real distance & corners',
   },
   ...BUILT_IN_LINE_ART_ROUTES.map(
     (art): GpsRoutePresetMeta => ({
@@ -118,11 +125,15 @@ export function getGpsRoutePresetsByCategory(
 
 export function getGpsRoutePreviewPoints(
   presetId: GpsRoutePresetId,
-  customPoints?: readonly NormalizedPoint[]
+  customPoints?: readonly NormalizedPoint[],
+  customGpxPoints?: readonly NormalizedPoint[]
 ): readonly NormalizedPoint[] | null {
   if (presetId === 'urashima-loop') return null;
   if (presetId === 'custom-drawing') {
     return customPoints && customPoints.length >= 2 ? customPoints : null;
+  }
+  if (presetId === 'custom-gpx') {
+    return customGpxPoints && customGpxPoints.length >= 2 ? customGpxPoints : null;
   }
   const lineArt = BUILT_IN_LINE_ART_ROUTES.find((r) => r.id === presetId);
   if (lineArt) return lineArt.points;
@@ -165,6 +176,9 @@ export interface CompiledGpsRoute {
   curvatureLut: Float32Array;
   /** Uniformly sampled raw signed curvature (unclamped, rad/m) */
   rawCurvatureLut: Float32Array;
+  /** Optional real-world GPS centroid (used by imported .gpx/.tcx routes instead of Ura-shima) */
+  originLat?: number;
+  originLon?: number;
 }
 
 function wrapAngleDelta(delta: number): number {
@@ -183,7 +197,8 @@ export function compileGpsRoute(
   name: string,
   normalizedPoints: readonly NormalizedPoint[],
   targetLengthM: number,
-  closedLoop = false
+  closedLoop = false,
+  origin?: { lat: number; lon: number }
 ): CompiledGpsRoute {
   const safePts =
     normalizedPoints.length >= 2
@@ -418,6 +433,8 @@ export function compileGpsRoute(
     exitDirY,
     curvatureLut,
     rawCurvatureLut,
+    originLat: origin?.lat,
+    originLon: origin?.lon,
   };
 }
 
@@ -528,9 +545,22 @@ export function sampleCompiledRouteGps(
   const east = route.eastM[lo] + (route.eastM[hi] - route.eastM[lo]) * t;
   const north = route.northM[lo] + (route.northM[hi] - route.northM[lo]) * t;
 
+  const baseLat =
+    typeof route.originLat === 'number' && Number.isFinite(route.originLat)
+      ? route.originLat
+      : URASHIMA_CENTER_LAT;
+  const baseLon =
+    typeof route.originLon === 'number' && Number.isFinite(route.originLon)
+      ? route.originLon
+      : URASHIMA_CENTER_LON;
+  const metersPerDegLon =
+    typeof route.originLat === 'number' && Number.isFinite(route.originLat)
+      ? METERS_PER_DEG_LAT * Math.max(0.05, Math.cos((baseLat * Math.PI) / 180))
+      : METERS_PER_DEG_LON;
+
   return {
-    latDeg: URASHIMA_CENTER_LAT + north / METERS_PER_DEG_LAT,
-    lonDeg: URASHIMA_CENTER_LON + east / METERS_PER_DEG_LON,
+    latDeg: baseLat + north / METERS_PER_DEG_LAT,
+    lonDeg: baseLon + east / metersPerDegLon,
   };
 }
 
@@ -586,9 +616,41 @@ export function buildActiveGpsRoute(options: {
   customName?: string;
   customPoints?: readonly NormalizedPoint[];
   customClosedLoop?: boolean;
+  customGpxName?: string;
+  customGpxPoints?: readonly NormalizedPoint[];
+  customGpxDistanceKm?: number;
+  customGpxClosedLoop?: boolean;
+  customGpxOriginLat?: number | null;
+  customGpxOriginLon?: number | null;
 }): CompiledGpsRoute | null {
   if (options.presetId === 'urashima-loop') {
     return null;
+  }
+
+  if (
+    options.presetId === 'custom-gpx' &&
+    options.customGpxPoints &&
+    options.customGpxPoints.length >= 2
+  ) {
+    const lengthM = Math.max(
+      500,
+      Math.round((options.customGpxDistanceKm && options.customGpxDistanceKm > 0 ? options.customGpxDistanceKm : options.targetDistanceKm || 10) * 1000)
+    );
+    const hasOrigin =
+      typeof options.customGpxOriginLat === 'number' &&
+      Number.isFinite(options.customGpxOriginLat) &&
+      typeof options.customGpxOriginLon === 'number' &&
+      Number.isFinite(options.customGpxOriginLon);
+    return compileGpsRoute(
+      'custom-gpx',
+      options.customGpxName || 'Imported GPX / TCX Route',
+      options.customGpxPoints,
+      lengthM,
+      Boolean(options.customGpxClosedLoop),
+      hasOrigin
+        ? { lat: options.customGpxOriginLat as number, lon: options.customGpxOriginLon as number }
+        : undefined
+    );
   }
 
   // F1 Tracks use authentic real-world official lap lengths (e.g. Monaco 3.337 km) as closed loops

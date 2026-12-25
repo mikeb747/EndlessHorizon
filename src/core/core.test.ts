@@ -146,6 +146,7 @@ import {
 import { BUILT_IN_LINE_ART_ROUTES } from '../recording/gpsLineArtCatalog';
 import { F1_TRACK_ROUTES } from '../recording/f1TracksCatalog';
 import { verifyStravaUploadAccess } from '../server/uploadAuth';
+import { parseGpsTrackXml } from '../recording/gpsTrackParser';
 import { traceLineDrawingRgba } from '../recording/lineArtTracer';
 import {
   FIT_SPORT_CYCLING,
@@ -2630,11 +2631,13 @@ test('GPS Art routes are organized into 3 categories (Real World, GPS Line Art w
     ['real-world', 'gps-line-art', 'f1-tracks']
   );
 
-  // Real World Routes: Ura-shima Loop
+  // Real World Routes: Ura-shima Loop + Imported GPX/TCX Route
   const realWorld = getGpsRoutePresetsByCategory('real-world');
-  assert.deepEqual(realWorld.map((r) => r.id), ['urashima-loop']);
+  assert.deepEqual(realWorld.map((r) => r.id), ['urashima-loop', 'custom-gpx']);
   assert.equal(getGpsRouteCategory('urashima-loop'), 'real-world');
+  assert.equal(getGpsRouteCategory('custom-gpx'), 'real-world');
   assert.equal(buildActiveGpsRoute({ presetId: 'urashima-loop', targetDistanceKm: 15 }), null);
+  assert.equal(buildActiveGpsRoute({ presetId: 'custom-gpx', targetDistanceKm: 15 }), null);
 
   // GPS Line Art: Original Single-Line Bike + all 12 attached line drawings + Custom upload
   assert.equal(BUILT_IN_LINE_ART_ROUTES.length, 13);
@@ -3040,29 +3043,34 @@ test('Neon Skyline uses 6-face cubemap, Neon Skyline & Morning City apply sparse
     );
   }
 
-  // 3) Fixed road-aligned building pose on curves (tangent yaw + safe lateral corner clearance)
-  const straightPose = computeFixedBuildingPose(2.0, 0, 1, 18, 12);
+  // 3) Road-perpendicular building pose on curves (tangent-aligned yaw, exact perpendicular clearance, zero lateral sliding)
+  const straightPose = computeFixedBuildingPose(2.0, 0, 1, 18, 12, -40);
   assert.equal(straightPose.x, 20.0);
-  assert.ok(Math.abs(straightPose.yaw) < 1e-9);
+  assert.equal(straightPose.z, -40.0);
+  assert.equal(straightPose.yaw, 0);
 
-  const curveRightPose = computeFixedBuildingPose(10.0, 0.5, 1, 18, 12);
+  const curveRightPose = computeFixedBuildingPose(10.0, 0.5, 1, 18, 12, -80);
+  const alphaRight = Math.atan(0.5);
   assert.ok(
-    Math.abs(curveRightPose.yaw - -Math.atan(0.5)) < 1e-6,
-    `Expected yaw = -atan(slopeX), got ${curveRightPose.yaw}`
+    Math.abs(curveRightPose.yaw - -alphaRight) < 1e-6,
+    `Expected tangent-aligned yaw=${(-alphaRight).toFixed(4)} on right curve, got ${curveRightPose.yaw}`
   );
+  const perpDistRight = Math.hypot(curveRightPose.x - 10.0, curveRightPose.z - -80);
   assert.ok(
-    curveRightPose.x > 10.0 + 18.0,
-    `Expected corner clearance outward on right side of curve, got x=${curveRightPose.x}`
+    Math.abs(perpDistRight - 18.0) < 1e-6,
+    `Expected exact 18m perpendicular clearance on right curve, got ${perpDistRight}`
   );
 
-  const curveLeftPose = computeFixedBuildingPose(10.0, -0.5, -1, 18, 12);
+  const curveLeftPose = computeFixedBuildingPose(10.0, -0.5, -1, 18, 12, -120);
+  const alphaLeft = Math.atan(-0.5);
   assert.ok(
-    Math.abs(curveLeftPose.yaw - -Math.atan(-0.5)) < 1e-6,
-    `Expected yaw = -atan(slopeX) on left curve, got ${curveLeftPose.yaw}`
+    Math.abs(curveLeftPose.yaw - -alphaLeft) < 1e-6,
+    `Expected tangent-aligned yaw=${(-alphaLeft).toFixed(4)} on left curve, got ${curveLeftPose.yaw}`
   );
+  const perpDistLeft = Math.hypot(curveLeftPose.x - 10.0, curveLeftPose.z - -120);
   assert.ok(
-    curveLeftPose.x < 10.0 - 18.0,
-    `Expected corner clearance outward on left side of curve, got x=${curveLeftPose.x}`
+    Math.abs(perpDistLeft - 18.0) < 1e-6,
+    `Expected exact 18m perpendicular clearance on left curve, got ${perpDistLeft}`
   );
 });
 
@@ -3095,4 +3103,87 @@ test('parseZwoWorkout parses the attached Test ZWO file (CRLF, empty metadata, o
   assert.equal(parsedBom.name, 'Test ZWO');
   assert.equal(parsedBom.totalDuration, 4200);
 });
+
+test('parseGpsTrackXml imports .gpx and .tcx routes with authentic distance, closed-loop detection, and real-world GPS sampling', () => {
+  // 1) Closed-loop GPX track around Central Park (~2.5 km rectangle) with UTF-8 BOM & elevation
+  const gpxLoopXml = `\uFEFF<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="EndlessHorizonTest" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk>
+    <name>Central Park Sprint Loop</name>
+    <trkseg>
+      <trkpt lat="40.7680" lon="-73.9810"><ele>25</ele></trkpt>
+      <trkpt lat="40.7740" lon="-73.9810"><ele>40</ele></trkpt>
+      <trkpt lat="40.7740" lon="-73.9730"><ele>35</ele></trkpt>
+      <trkpt lat="40.7680" lon="-73.9730"><ele>55</ele></trkpt>
+      <trkpt lat="40.7681" lon="-73.9809"><ele>25</ele></trkpt>
+    </trkseg>
+  </trk>
+</gpx>`;
+
+  const gpxParsed = parseGpsTrackXml(gpxLoopXml, 'central_park.gpx');
+  assert.equal(gpxParsed.format, 'gpx');
+  assert.equal(gpxParsed.name, 'Central Park Sprint Loop');
+  assert.equal(gpxParsed.closedLoop, true);
+  assert.ok(gpxParsed.distanceKm > 2.4 && gpxParsed.distanceKm < 3.0, `Unexpected GPX distance: ${gpxParsed.distanceKm}`);
+  assert.equal(gpxParsed.elevationGainM, 35);
+  assert.ok(gpxParsed.points.length >= 4);
+  assert.ok(Math.abs(gpxParsed.originLat - 40.771) < 0.01);
+  assert.ok(Math.abs(gpxParsed.originLon - -73.977) < 0.01);
+
+  const compiledGpx = buildActiveGpsRoute({
+    presetId: 'custom-gpx',
+    targetDistanceKm: 15,
+    customGpxName: gpxParsed.name,
+    customGpxPoints: gpxParsed.points,
+    customGpxDistanceKm: gpxParsed.distanceKm,
+    customGpxClosedLoop: gpxParsed.closedLoop,
+    customGpxOriginLat: gpxParsed.originLat,
+    customGpxOriginLon: gpxParsed.originLon,
+  });
+  assert.ok(compiledGpx, 'Expected compiled GPX route');
+  assert.equal(compiledGpx.id, 'custom-gpx');
+  assert.equal(compiledGpx.closedLoop, true);
+  assert.ok(Math.abs(compiledGpx.totalLengthM - gpxParsed.distanceKm * 1000) < 5);
+
+  // Sampled GPS coordinates stay near Central Park (not Ura-shima!)
+  const sampleStart = sampleCompiledRouteGps(compiledGpx, 0);
+  const sampleQuarter = sampleCompiledRouteGps(compiledGpx, compiledGpx.totalLengthM * 0.25);
+  assert.ok(Math.abs(sampleStart.latDeg - 40.77) < 0.02, `Expected NYC lat, got ${sampleStart.latDeg}`);
+  assert.ok(Math.abs(sampleStart.lonDeg - -73.98) < 0.02, `Expected NYC lon, got ${sampleStart.lonDeg}`);
+  assert.ok(Math.abs(sampleQuarter.latDeg - 40.77) < 0.02);
+
+  // 2) Out-and-back TCX Course (Alpe climb segment, open path)
+  const tcxXml = `<?xml version="1.0" encoding="UTF-8"?>
+<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2">
+  <Courses>
+    <Course>
+      <Name>Alpine Switchback Climb</Name>
+      <Track>
+        <Trackpoint><Position><LatitudeDegrees>45.0600</LatitudeDegrees><LongitudeDegrees>6.0400</LongitudeDegrees></Position><AltitudeMeters>750</AltitudeMeters></Trackpoint>
+        <Trackpoint><Position><LatitudeDegrees>45.0660</LatitudeDegrees><LongitudeDegrees>6.0450</LongitudeDegrees></Position><AltitudeMeters>820</AltitudeMeters></Trackpoint>
+        <Trackpoint><Position><LatitudeDegrees>45.0690</LatitudeDegrees><LongitudeDegrees>6.0380</LongitudeDegrees></Position><AltitudeMeters>895</AltitudeMeters></Trackpoint>
+        <Trackpoint><Position><LatitudeDegrees>45.0750</LatitudeDegrees><LongitudeDegrees>6.0480</LongitudeDegrees></Position><AltitudeMeters>980</AltitudeMeters></Trackpoint>
+      </Track>
+    </Course>
+  </Courses>
+</TrainingCenterDatabase>`;
+
+  const tcxParsed = parseGpsTrackXml(tcxXml, 'alpine_climb.tcx');
+  assert.equal(tcxParsed.format, 'tcx');
+  assert.equal(tcxParsed.name, 'Alpine Switchback Climb');
+  assert.equal(tcxParsed.closedLoop, false);
+  assert.ok(tcxParsed.distanceKm > 2.0 && tcxParsed.distanceKm < 3.5, `Unexpected TCX distance: ${tcxParsed.distanceKm}`);
+  assert.equal(tcxParsed.elevationGainM, 230);
+
+  const preview = getGpsRoutePreviewPoints('custom-gpx', [], tcxParsed.points);
+  assert.ok(preview && preview.length === tcxParsed.points.length);
+
+  // 3) GPX <rtept> fallback when no <trkpt> is present
+  const gpxRouteFallback = `<?xml version="1.0"?><gpx><rte><name>Coast Route</name><rtept lat="51.500" lon="-0.120"/><rtept lat="51.510" lon="-0.110"/><rtept lat="51.515" lon="-0.095"/></rte></gpx>`;
+  const rteParsed = parseGpsTrackXml(gpxRouteFallback, 'coast.gpx');
+  assert.equal(rteParsed.format, 'gpx');
+  assert.equal(rteParsed.name, 'Coast Route');
+  assert.ok(rteParsed.distanceKm > 2.0);
+});
+
 

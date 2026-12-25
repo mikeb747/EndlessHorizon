@@ -483,8 +483,9 @@ function SceneDriver({
     const state = useAppStore.getState();
     const rt = runtimeRef.current;
 
-    // Apply current governor scenery budget without triggering React re-renders
+    // Apply current governor scenery budget & user neon emission scale without React re-renders
     rt.sceneryScale = renderConfigRef.current.sceneryScale;
+    rt.neonEmissionScale = state.neonEmissionScale;
 
     // Bind active elevation source (Free Ride undulating terrain vs structured workout profile)
     const isFreeRide = !demoMode && state.rideMode === 'freeride';
@@ -774,25 +775,30 @@ function PostEffects({
   chromaticAberration,
   quality,
   intensityNorm,
+  bloomFactor,
 }: {
   bloom: boolean;
   chromaticAberration: boolean;
   quality: QualityLevel;
   intensityNorm: number;
+  bloomFactor: number;
 }) {
-  if (!bloom && !chromaticAberration) return null;
+  const bloomActive = bloom && bloomFactor > 0.001;
+  if (!bloomActive && !chromaticAberration) return null;
 
-  const bloomIntensity =
+  const baseBloom =
     quality === 'high' ? 0.95 + intensityNorm * 0.55 : 0.72 + intensityNorm * 0.3;
+  const bloomIntensity = baseBloom * bloomFactor;
   const aberrAmount = chromaticAberration ? 0.0005 + intensityNorm * 0.0022 : 0;
   _aberrationVec.set(aberrAmount, aberrAmount * 0.65);
 
   return (
     <EffectComposer multisampling={0}>
-      {bloom ? (
+      {bloomActive ? (
         <Bloom
           mipmapBlur
-          luminanceThreshold={0.85}
+          // Threshold above 1.0 keeps non-emissive white helmet/frame/socks/shoes crisp with no glow halo
+          luminanceThreshold={1.06}
           intensity={bloomIntensity}
           radius={0.62}
         />
@@ -883,14 +889,14 @@ function ViewportHudOverlays({
           className="pointer-events-none absolute top-0 right-0 z-10 w-40 sm:w-44 rounded-bl-lg border-l border-b border-cyan-500/22 bg-[#08061a]/44 px-1.5 pt-1 pb-0.5 shadow-[0_0_12px_rgba(0,240,255,0.1)] backdrop-blur-[2px]"
           data-testid="gps-route-minimap"
         >
-          <div className="flex items-center justify-between gap-1 text-[10px] font-display uppercase tracking-wider text-cyan-200/90 leading-none mb-0.5">
-            <span>Navigation</span>
+          <div className="flex items-center justify-between gap-1.5 text-xs font-sans font-bold uppercase tracking-[0.06em] text-cyan-100 leading-none mb-1">
+            <span>Map</span>
             <span className="flex items-center gap-1">
               {!gpsTraversal.isCircuit && gpsTraversal.direction === -1 && (
-                <span className="text-[9px] text-amber-300/90 tracking-widest">REV</span>
+                <span className="text-[10px] font-bold text-amber-300 tracking-wider">REV</span>
               )}
               <span
-                className="tabular-nums text-pink-300/95"
+                className="text-sm font-extrabold tabular-nums text-pink-200 leading-none"
                 data-testid="gps-route-pct"
               >
                 {Math.round(gpsTraversal.traced01 * 100)}%
@@ -906,7 +912,7 @@ function ViewportHudOverlays({
             minHeight={36}
             maxHeight={148}
             padding={3}
-            label="Navigation GPS route map"
+            label="GPS route map"
           />
         </div>
       )}
@@ -981,6 +987,9 @@ export function NeonWorldCanvas({ demoMode = false }: NeonWorldCanvasProps) {
   const quality = useAppStore((s) => s.quality);
   const frameRateCap = useAppStore((s) => s.frameRateCap);
   const particlesEnabled = useAppStore((s) => s.particlesEnabled);
+  const neonEmissionScale = useAppStore((s) => s.neonEmissionScale);
+  const bloomFactor = useAppStore((s) => s.bloomFactor);
+  const jerseyColor = useAppStore((s) => s.jerseyColor);
   const showHoloCards = useAppStore((s) => s.showHoloCards);
   const showDiagnostics = useAppStore((s) => s.showDiagnostics);
   const setFps = useAppStore((s) => s.setFps);
@@ -1132,6 +1141,7 @@ export function NeonWorldCanvas({ demoMode = false }: NeonWorldCanvasProps) {
             runtimeRef={runtimeRef}
             sceneryTheme={renderedTheme}
             quality={quality}
+            neonEmissionScale={neonEmissionScale}
           />
           {!demoMode && rideMode === 'workout' && (
             <WorkoutStepGates
@@ -1153,7 +1163,11 @@ export function NeonWorldCanvas({ demoMode = false }: NeonWorldCanvasProps) {
               estimatedTss={activeWorkout.estimatedTss}
             />
           )}
-          <NeonCyclist runtimeRef={runtimeRef} zoneHex={zoneHex} />
+          <NeonCyclist
+            runtimeRef={runtimeRef}
+            zoneHex={zoneHex}
+            jerseyColor={jerseyColor}
+          />
           <SpeedEffects
             runtimeRef={runtimeRef}
             quality={quality}
@@ -1173,6 +1187,7 @@ export function NeonWorldCanvas({ demoMode = false }: NeonWorldCanvasProps) {
               chromaticAberration={renderConfig.chromaticAberration}
               quality={quality}
               intensityNorm={Math.min(1, Math.max(0, (zoneNumber - 1) / 5.5))}
+              bloomFactor={bloomFactor}
             />
           )}
         </Canvas>

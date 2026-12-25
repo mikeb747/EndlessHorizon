@@ -1,10 +1,7 @@
-import { useState } from 'react';
 import {
   Activity,
   Bluetooth,
   BookOpen,
-  Maximize2,
-  Minimize2,
   Minus,
   Pause,
   Play,
@@ -55,50 +52,38 @@ export function ControlsBar() {
   const freeRideRange = clampFreeRideCenterWatts(freeRideZone, ftp, freeRideOffsetWatts);
   const freeRideZoneInfo = COGGAN_ZONES[freeRideZone];
 
-  const [isFullscreen, setIsFullscreen] = useState(false);
-
-  const handleToggleFullscreen = async () => {
-    try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
-        setIsFullscreen(true);
-      } else {
-        await document.exitFullscreen();
-        setIsFullscreen(false);
-      }
-    } catch {
-      // Fullscreen may be blocked in embedded iframe
-    }
-  };
-
   const offsetText = `${intensityOffsetPct >= 0 ? '+' : ''}${intensityOffsetPct}%`;
 
   return (
     <footer
-      className="neon-frame-cyan rounded-lg px-2.5 py-2 shrink-0 flex flex-wrap items-center justify-between gap-2"
+      className="controls-bar-container neon-frame-cyan rounded-lg px-2 py-2 shrink-0 flex flex-nowrap items-center justify-between gap-1.5 overflow-x-auto synth-scroll"
       aria-label="Workout Controls"
     >
       {/* Left: Transport Controls */}
-      <div className="flex items-center gap-1.5">
+      <div className="cb-group flex items-center gap-1.5 shrink-0">
         <button
           type="button"
           onClick={togglePlayPause}
-          className={`min-h-[48px] min-w-[106px] px-4 rounded-md font-display text-xs sm:text-sm font-bold tracking-wider uppercase flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+          className={`cb-btn min-h-[48px] min-w-[48px] px-3 rounded-md text-xs sm:text-sm font-extrabold tracking-wider uppercase flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
             runState === 'running'
-              ? 'bg-amber-500/20 border-2 border-amber-400 text-amber-200 hover:bg-amber-500/30'
+              ? 'bg-amber-500/20 border-2 border-amber-400 text-amber-100 hover:bg-amber-500/30'
               : 'bg-cyan-500/20 border-2 border-cyan-400 text-cyan-100 hover:bg-cyan-500/35'
           }`}
+          aria-label={runState === 'running' ? 'Pause workout' : runState === 'paused' ? 'Resume workout' : 'Start workout'}
+          title={runState === 'running' ? 'Pause (Space)' : runState === 'paused' ? 'Resume (Space)' : 'Start (Space)'}
           data-testid="btn-play-pause"
         >
           {runState === 'running' ? (
             <>
-              <Pause className="w-4 h-4" />
-              Pause
+              <Pause className="w-4 h-4 shrink-0" />
+              <span className="cb-transport-label">Pause</span>
             </>
           ) : (
             <>
-              <Play className="w-4 h-4" />
-              {runState === 'paused' ? 'Resume' : 'Start'}
+              <Play className="w-4 h-4 shrink-0" />
+              <span className="cb-transport-label">
+                {runState === 'paused' ? 'Resume' : 'Start'}
+              </span>
             </>
           )}
         </button>
@@ -108,7 +93,7 @@ export function ControlsBar() {
             <button
               type="button"
               onClick={previousStep}
-              className="min-h-[48px] min-w-[48px] px-2.5 rounded-md bg-[#110e2d] border border-cyan-500/45 text-cyan-200 hover:bg-cyan-500/20 flex items-center justify-center transition-colors shrink-0"
+              className="cb-btn min-h-[48px] min-w-[44px] px-2 rounded-md bg-[#110e2d] border border-cyan-500/45 text-cyan-200 hover:bg-cyan-500/20 flex items-center justify-center transition-colors shrink-0"
               aria-label="Previous step"
               title="Previous step (Left Arrow)"
               data-testid="btn-prev-step"
@@ -119,7 +104,7 @@ export function ControlsBar() {
             <button
               type="button"
               onClick={skipStep}
-              className="min-h-[48px] min-w-[48px] px-2.5 rounded-md bg-[#110e2d] border border-cyan-500/45 text-cyan-200 hover:bg-cyan-500/20 flex items-center justify-center transition-colors shrink-0"
+              className="cb-btn min-h-[48px] min-w-[44px] px-2 rounded-md bg-[#110e2d] border border-cyan-500/45 text-cyan-200 hover:bg-cyan-500/20 flex items-center justify-center transition-colors shrink-0"
               aria-label="Skip step"
               title="Skip step (Right Arrow)"
               data-testid="btn-skip-step"
@@ -132,42 +117,43 @@ export function ControlsBar() {
         <button
           type="button"
           onClick={endWorkout}
-          className="min-h-[48px] px-3 rounded-md bg-rose-500/15 border border-rose-500/55 text-rose-200 hover:bg-rose-500/25 flex items-center justify-center gap-1.5 text-xs font-bold uppercase tracking-wider transition-colors whitespace-nowrap shrink-0"
+          className="cb-btn min-h-[48px] min-w-[44px] px-2.5 rounded-md bg-rose-500/15 border border-rose-400/65 text-rose-100 hover:bg-rose-500/25 flex items-center justify-center gap-1.5 text-xs font-extrabold uppercase tracking-wider transition-colors whitespace-nowrap shrink-0"
           aria-label="End workout"
+          title="End workout"
           data-testid="btn-end-workout"
         >
-          <Square className="w-4 h-4" />
-          <span className="hidden sm:inline">End</span>
+          <Square className="w-4 h-4 shrink-0" />
+          <span className="cb-transport-label">End</span>
         </button>
       </div>
 
       {/* Center: Free Ride ±5W Mid-Range Adjuster OR Workout Intensity ±1% */}
       {isFreeRide ? (
-        <div className="flex items-center gap-1.5 bg-[#0a0820] border border-pink-500/45 rounded-md p-1">
+        <div className="flex items-center gap-1.5 bg-[#0a0820] border border-pink-500/50 rounded-md p-1 shrink-0">
           <button
             type="button"
             onClick={() => adjustFreeRideWatts(-FREE_RIDE_WATT_STEP)}
-            className="min-h-[42px] min-w-[56px] px-2.5 rounded bg-pink-500/15 border border-pink-400/55 text-pink-200 hover:bg-pink-500/30 font-display text-xs font-bold flex items-center justify-center gap-0.5 transition-colors whitespace-nowrap shrink-0"
+            className="min-h-[42px] min-w-[54px] px-2.5 rounded bg-pink-500/20 border border-pink-300/65 text-pink-100 hover:bg-pink-500/30 text-sm font-bold tabular-nums flex items-center justify-center gap-0.5 transition-colors whitespace-nowrap shrink-0"
             aria-label="Decrease Free Ride center by 5 watts"
             title="Decrease center −5 W (Down Arrow)"
             data-testid="btn-freeride-watts-down"
           >
             <Minus className="w-3.5 h-3.5" />
-            5 W
+            5W
           </button>
 
           <button
             type="button"
             onClick={resetFreeRideOffset}
-            className="min-h-[42px] px-3 rounded hover:bg-white/5 flex flex-col items-center justify-center leading-tight"
+            className="min-h-[42px] px-2.5 rounded hover:bg-white/5 flex flex-col items-center justify-center leading-tight"
             title="Click to reset Free Ride mid-range offset to 0 W"
             aria-label={`Free Ride ${freeRideZoneInfo.code} center ${freeRideRange.centerWatts} watts`}
             data-testid="freeride-watts-readout"
           >
-            <span className="font-display text-xs font-bold tabular-nums text-pink-300">
+            <span className="text-sm font-extrabold tabular-nums text-pink-200 whitespace-nowrap">
               {freeRideZoneInfo.code} · {freeRideRange.centerWatts} W
             </span>
-            <span className="text-[11px] font-semibold tabular-nums text-slate-200 whitespace-nowrap">
+            <span className="text-xs font-semibold tabular-nums text-slate-100 whitespace-nowrap">
               {freeRideRange.clampedOffsetWatts >= 0 ? '+' : ''}
               {freeRideRange.clampedOffsetWatts} W ({freeRideRange.minWatts}–{freeRideRange.maxWatts}W)
             </span>
@@ -176,21 +162,21 @@ export function ControlsBar() {
           <button
             type="button"
             onClick={() => adjustFreeRideWatts(FREE_RIDE_WATT_STEP)}
-            className="min-h-[42px] min-w-[56px] px-2.5 rounded bg-cyan-500/15 border border-cyan-400/55 text-cyan-200 hover:bg-cyan-500/30 font-display text-xs font-bold flex items-center justify-center gap-0.5 transition-colors whitespace-nowrap shrink-0"
+            className="min-h-[42px] min-w-[54px] px-2.5 rounded bg-cyan-500/20 border border-cyan-300/65 text-cyan-100 hover:bg-cyan-500/30 text-sm font-bold tabular-nums flex items-center justify-center gap-0.5 transition-colors whitespace-nowrap shrink-0"
             aria-label="Increase Free Ride center by 5 watts"
             title="Increase center +5 W (Up Arrow)"
             data-testid="btn-freeride-watts-up"
           >
             <Plus className="w-3.5 h-3.5" />
-            5 W
+            5W
           </button>
         </div>
       ) : (
-        <div className="flex items-center gap-1.5 bg-[#0a0820] border border-pink-500/45 rounded-md p-1">
+        <div className="cb-group flex items-center gap-1.5 bg-[#0a0820] border border-pink-500/50 rounded-md p-1 shrink-0">
           <button
             type="button"
             onClick={() => adjustIntensity(-1)}
-            className="min-h-[42px] min-w-[52px] px-2.5 rounded bg-pink-500/15 border border-pink-400/55 text-pink-200 hover:bg-pink-500/30 font-display text-xs font-bold flex items-center justify-center gap-0.5 transition-colors whitespace-nowrap shrink-0"
+            className="cb-pct-btn min-h-[42px] min-w-[52px] px-2.5 rounded bg-pink-500/20 border border-pink-300/65 text-pink-100 hover:bg-pink-500/30 text-sm font-bold tabular-nums flex items-center justify-center gap-0.5 transition-colors whitespace-nowrap shrink-0"
             aria-label="Decrease intensity by 1 percent"
             title="Decrease intensity −1% (Down Arrow)"
             data-testid="btn-intensity-down"
@@ -202,15 +188,15 @@ export function ControlsBar() {
           <button
             type="button"
             onClick={resetIntensityOffset}
-            className="min-h-[42px] px-3 rounded hover:bg-white/5 flex flex-col items-center justify-center leading-tight"
+            className="cb-pct-readout min-h-[42px] px-3 rounded hover:bg-white/5 flex flex-col items-center justify-center leading-tight"
             title="Click to reset intensity offset to 0%"
             aria-label={`Intensity offset ${offsetText}, effective FTP ${effectiveFtp} watts`}
             data-testid="intensity-readout"
           >
-            <span className="font-display text-xs font-bold tabular-nums text-pink-300">
+            <span className="text-sm sm:text-base font-extrabold tabular-nums text-pink-200 leading-none">
               {offsetText}
             </span>
-            <span className="text-[11px] font-semibold tabular-nums text-slate-200 whitespace-nowrap">
+            <span className="text-xs font-semibold tabular-nums text-slate-100 whitespace-nowrap mt-0.5">
               FTP {effectiveFtp} W
             </span>
           </button>
@@ -218,7 +204,7 @@ export function ControlsBar() {
           <button
             type="button"
             onClick={() => adjustIntensity(1)}
-            className="min-h-[42px] min-w-[52px] px-2.5 rounded bg-cyan-500/15 border border-cyan-400/55 text-cyan-200 hover:bg-cyan-500/30 font-display text-xs font-bold flex items-center justify-center gap-0.5 transition-colors whitespace-nowrap shrink-0"
+            className="cb-pct-btn min-h-[42px] min-w-[52px] px-2.5 rounded bg-cyan-500/20 border border-cyan-300/65 text-cyan-100 hover:bg-cyan-500/30 text-sm font-bold tabular-nums flex items-center justify-center gap-0.5 transition-colors whitespace-nowrap shrink-0"
             aria-label="Increase intensity by 1 percent"
             title="Increase intensity +1% (Up Arrow)"
             data-testid="btn-intensity-up"
@@ -229,56 +215,59 @@ export function ControlsBar() {
         </div>
       )}
 
-      {/* Right: Utility & Navigation Buttons */}
-      <div className="flex items-center gap-1.5">
+      {/* Right: Utility & Navigation Buttons (icon-only automatically if bar gets narrow) */}
+      <div className="cb-group flex items-center gap-1.5 shrink-0">
         <button
           type="button"
           onClick={toggleGraph}
-          className={`min-h-[48px] px-3 rounded-md border text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+          className={`cb-btn min-h-[48px] min-w-[44px] px-2.5 rounded-md border text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
             showGraph
               ? 'bg-cyan-500/20 border-cyan-400/70 text-cyan-100'
-              : 'bg-[#110e2d] border-slate-700 text-slate-300 hover:border-cyan-500/50'
+              : 'bg-[#110e2d] border-slate-700 text-slate-200 hover:border-cyan-500/50'
           }`}
           aria-label={showGraph ? 'Hide history graph' : 'Show history graph'}
+          title={showGraph ? 'Hide graph (G)' : 'Show graph (G)'}
           data-testid="btn-toggle-graph"
         >
-          <Activity className="w-4 h-4" />
-          <span className="hidden lg:inline">Graph</span>
+          <Activity className="w-4 h-4 shrink-0" />
+          <span className="cb-label">Graph</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveModal('devices')}
-          className={`min-h-[48px] px-3 rounded-md border text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+          className={`cb-btn min-h-[48px] min-w-[44px] px-2.5 rounded-md border text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
             trainerStatus.status === 'connected'
               ? 'bg-emerald-500/15 border-emerald-400/55 text-emerald-200 hover:bg-emerald-500/25'
-              : 'bg-[#110e2d] border-slate-700 text-slate-300 hover:border-cyan-500/50'
+              : 'bg-[#110e2d] border-slate-700 text-slate-200 hover:border-cyan-500/50'
           }`}
           aria-label="Open devices"
+          title="Devices (D)"
           data-testid="btn-open-devices"
         >
-          <Bluetooth className="w-4 h-4" />
-          <span className="hidden lg:inline">Devices</span>
+          <Bluetooth className="w-4 h-4 shrink-0" />
+          <span className="cb-label">Devices</span>
         </button>
 
         <button
           type="button"
           onClick={() => setScreen('library')}
-          className="min-h-[48px] px-3 rounded-md bg-[#110e2d] border border-cyan-500/40 text-slate-200 hover:bg-cyan-500/15 text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+          className="cb-btn min-h-[48px] min-w-[44px] px-2.5 rounded-md bg-[#110e2d] border border-cyan-500/40 text-slate-100 hover:bg-cyan-500/15 text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           aria-label="Open workout library"
+          title="Workout Library"
           data-testid="btn-open-library"
         >
-          <BookOpen className="w-4 h-4" />
-          <span className="hidden lg:inline">Library</span>
+          <BookOpen className="w-4 h-4 shrink-0" />
+          <span className="cb-label">Library</span>
         </button>
 
         <button
           type="button"
           onClick={toggleAudioMute}
-          className={`min-h-[48px] min-w-[48px] px-2.5 rounded-md border flex items-center justify-center transition-colors shrink-0 ${
+          className={`cb-btn min-h-[48px] min-w-[44px] px-2.5 rounded-md border flex items-center justify-center transition-colors shrink-0 ${
             isAudioAudible
               ? 'bg-cyan-500/20 border-cyan-400/70 text-cyan-100 hover:bg-cyan-500/30'
-              : 'bg-[#110e2d] border-slate-700 text-slate-400 hover:border-cyan-500/50 hover:text-slate-200'
+              : 'bg-[#110e2d] border-slate-700 text-slate-300 hover:border-cyan-500/50 hover:text-slate-100'
           }`}
           aria-label={isAudioAudible ? 'Mute ambient audio' : 'Unmute ambient audio'}
           title="Toggle Ambient Audio (M)"
@@ -290,23 +279,13 @@ export function ControlsBar() {
         <button
           type="button"
           onClick={() => setActiveModal('settings')}
-          className="min-h-[48px] px-3 rounded-md bg-[#110e2d] border border-cyan-500/40 text-slate-200 hover:bg-cyan-500/15 text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+          className="cb-btn min-h-[48px] min-w-[44px] px-2.5 rounded-md bg-[#110e2d] border border-cyan-500/40 text-slate-100 hover:bg-cyan-500/15 text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           aria-label="Open settings"
+          title="Settings (S)"
           data-testid="btn-open-settings"
         >
-          <Settings className="w-4 h-4" />
-          <span className="hidden lg:inline">Settings</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={handleToggleFullscreen}
-          className="min-h-[48px] min-w-[48px] px-2.5 rounded-md bg-[#110e2d] border border-cyan-500/40 text-slate-200 hover:bg-cyan-500/15 flex items-center justify-center transition-colors shrink-0"
-          aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-          title="Toggle Fullscreen (F)"
-          data-testid="btn-fullscreen"
-        >
-          {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+          <Settings className="w-4 h-4 shrink-0" />
+          <span className="cb-label">Settings</span>
         </button>
       </div>
     </footer>

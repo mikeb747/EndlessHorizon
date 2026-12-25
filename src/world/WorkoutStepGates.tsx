@@ -505,8 +505,10 @@ export function WorkoutStepGates({
 
     // Gentle synchronized synthwave neon pulse across all visible gates
     const pulse = 1 + Math.sin(state.clock.elapsedTime * 3.8) * 0.09;
-    res.mats.purpleTube.emissiveIntensity = 3.1 * pulse;
-    res.mats.cyanTube.emissiveIntensity = 3.2 * (1 + Math.cos(state.clock.elapsedTime * 3.8) * 0.08);
+    const emScale = rt.neonEmissionScale;
+    res.mats.purpleTube.emissiveIntensity = 3.1 * pulse * emScale;
+    res.mats.cyanTube.emissiveIntensity =
+      3.2 * (1 + Math.cos(state.clock.elapsedTime * 3.8) * 0.08) * emScale;
 
     for (let i = 0; i < MAX_VISIBLE_STEP_GATES; i++) {
       const group = slotRefs.current[i];

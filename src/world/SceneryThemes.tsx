@@ -42,6 +42,7 @@ interface SceneryThemesProps {
   runtimeRef: React.MutableRefObject<WorldRuntimeState>;
   sceneryTheme: SceneryTheme;
   quality: QualityLevel;
+  neonEmissionScale: number;
 }
 
 // Module-level scratch objects (zero per-frame allocations in all useFrame callbacks)
@@ -1288,8 +1289,8 @@ function updateSidewalkFromCenterCache(geo: THREE.BufferGeometry, side: -1 | 1):
   const curbTopX = side * (ROAD_HALF_WIDTH + NEON_CITY_CURB_GAP + 0.08);
   // Double-wide (~7.8m) paved sidewalk running cleanly under skyscraper fronts
   const pavedOuterX = side * (ROAD_HALF_WIDTH + NEON_CITY_CURB_GAP + NEON_CITY_SIDEWALK_PAVED_WIDTH);
-  // Continuous concrete city floor apron extending past the deepest skyscraper back walls (27.94m)
-  const apronOuterX = side * (ROAD_HALF_WIDTH + NEON_CITY_CURB_GAP + NEON_CITY_SIDEWALK_TOTAL_WIDTH);
+  // Continuous concrete city floor apron extending well past perpendicular-placed skyscrapers on sharp curves
+  const apronOuterX = side * (ROAD_HALF_WIDTH + NEON_CITY_CURB_GAP + NEON_CITY_SIDEWALK_TOTAL_WIDTH + 22);
 
   for (let i = 0; i <= STRIP_SEGMENTS; i++) {
     const cx = _cityCenterX[i];
@@ -1527,9 +1528,11 @@ type NeonCityVariant = 'classic' | 'night-skyline' | 'morning-city';
 function NeonCityScenery({
   runtimeRef,
   variant = 'classic',
+  neonEmissionScale,
 }: {
   runtimeRef: React.MutableRefObject<WorldRuntimeState>;
   variant?: NeonCityVariant;
+  neonEmissionScale: number;
 }) {
   const gl = useThree((s) => s.gl);
   const isNightSkyline = variant === 'night-skyline';
@@ -1745,7 +1748,8 @@ function NeonCityScenery({
         const raw = (s.slotZ - dist) % bldgSpan;
         const wrapped = raw < 0 ? raw + bldgSpan : raw;
         const z = nearWrapZ - wrapped;
-        if (z - s.d * 0.5 > rt.cameraZ) {
+        const halfExtent = Math.max(s.w, s.d) * 0.72 + 1.0;
+        if (z - halfExtent - s.latOffset > rt.cameraZ) {
           rt.culledInstances += 1;
           continue;
         }
@@ -1759,18 +1763,38 @@ function NeonCityScenery({
           rt
         );
 
-        const pose = computeFixedBuildingPose(_sample.x, _sample.slopeX, s.side, s.latOffset, s.d);
+        const pose = computeFixedBuildingPose(_sample.x, _sample.slopeX, s.side, s.latOffset, s.d, z);
         const cx = pose.x;
-        const cy = _sample.y + s.h * 0.5 - 1.2;
+        const cz = pose.z;
+        if (cz - halfExtent > rt.cameraZ) {
+          rt.culledInstances += 1;
+          continue;
+        }
+        // Sample exact ground height at the building's true Z so bases never float on climbing corners
+        const clampedGroundZ = Math.max(ROAD_Z_FAR, Math.min(ROAD_Z_NEAR, cz));
+        let groundY = _sample.y;
+        if (Math.abs(clampedGroundZ - z) > 0.35) {
+          sampleRoadAtZ(
+            dist,
+            clampedGroundZ,
+            _sample,
+            rt.elevationProfile,
+            rt.workoutElapsedSec,
+            rt.freeRideTerrain,
+            rt
+          );
+          groundY = _sample.y;
+        }
+        const cy = groundY + s.h * 0.5 - 1.6;
         if (
           useFrustum &&
-          !isAabbInFrustum(planes, cx, cy, z, s.w * 0.65 + 0.8, s.h * 0.5 + 0.6, s.d * 0.65 + 0.8)
+          !isAabbInFrustum(planes, cx, cy, cz, halfExtent, s.h * 0.5 + 0.8, halfExtent)
         ) {
           rt.culledInstances += 1;
           continue;
         }
 
-        _dummy.position.set(cx, cy, z);
+        _dummy.position.set(cx, cy, cz);
         _dummy.rotation.set(0, pose.yaw, 0);
         _dummy.scale.set(s.w, s.h, s.d);
         _dummy.updateMatrix();
@@ -1880,13 +1904,13 @@ function NeonCityScenery({
     : isNightSkyline
       ? '#48d2ff'
       : '#c45eff';
-  const sidewalkEmissiveIntensity = has360Skybox ? 0.56 : 0.62;
+  const sidewalkEmissiveIntensity = (has360Skybox ? 0.56 : 0.62) * neonEmissionScale;
   const buildingColor = isMorningCity
     ? '#7a7284'
     : isNightSkyline
       ? '#56678f'
       : '#282144';
-  const buildingEmissiveIntensity = isMorningCity ? 0.68 : isNightSkyline ? 0.76 : 0.58;
+  const buildingEmissiveIntensity = (isMorningCity ? 0.68 : isNightSkyline ? 0.76 : 0.58) * neonEmissionScale;
   const mistColor = isMorningCity ? '#d9a452' : isNightSkyline ? '#2a6bc4' : '#7c1fb8';
   const mistOpacity = isMorningCity ? 0.16 : isNightSkyline ? 0.17 : 0.18;
 
@@ -1955,7 +1979,7 @@ function NeonCityScenery({
         <meshStandardMaterial
           color={isMorningCity ? '#6f6982' : isNightSkyline ? '#55658e' : '#3f3670'}
           emissive={isMorningCity ? '#3a3022' : isNightSkyline ? '#162848' : '#1a1238'}
-          emissiveIntensity={0.45}
+          emissiveIntensity={0.45 * neonEmissionScale}
           roughness={0.38}
           metalness={0.62}
         />
@@ -1977,7 +2001,7 @@ function NeonCityScenery({
         <meshStandardMaterial
           color={isMorningCity ? '#6e6880' : isNightSkyline ? '#52628c' : '#3c336b'}
           emissive={isMorningCity ? '#382e20' : isNightSkyline ? '#152546' : '#191236'}
-          emissiveIntensity={0.45}
+          emissiveIntensity={0.45 * neonEmissionScale}
           roughness={0.32}
           metalness={0.72}
         />
@@ -2108,7 +2132,13 @@ function createTropicalScrubGeometry(): THREE.BufferGeometry {
  * - Billowing sunset pink/coral cumulus cloud banks flanking left & right of the giant double moon
  * - Wind-reactive palm crown sway synced with the Weather Control Panel
  */
-function PalmGroveScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<WorldRuntimeState> }) {
+function PalmGroveScenery({
+  runtimeRef,
+  neonEmissionScale,
+}: {
+  runtimeRef: React.MutableRefObject<WorldRuntimeState>;
+  neonEmissionScale: number;
+}) {
   const gl = useThree((s) => s.gl);
   const palmCount = PALM_GROVE_PALM_COUNT;
   const scrubCount = 96;
@@ -2395,7 +2425,7 @@ function PalmGroveScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<W
           map={floorTex}
           color="#72a2eb"
           emissive="#112654"
-          emissiveIntensity={0.42}
+          emissiveIntensity={0.42 * neonEmissionScale}
           roughness={0.78}
           metalness={0.18}
           polygonOffset
@@ -2410,7 +2440,7 @@ function PalmGroveScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<W
           <meshStandardMaterial
             color="#203d78"
             emissive="#0e1f48"
-            emissiveIntensity={0.38}
+            emissiveIntensity={0.38 * neonEmissionScale}
             roughness={0.86}
             metalness={0.08}
           />
@@ -2444,7 +2474,7 @@ function PalmGroveScenery({ runtimeRef }: { runtimeRef: React.MutableRefObject<W
         <meshStandardMaterial
           color="#214678"
           emissive="#0d2044"
-          emissiveIntensity={0.40}
+          emissiveIntensity={0.40 * neonEmissionScale}
           roughness={0.84}
           side={THREE.DoubleSide}
         />
@@ -2608,9 +2638,11 @@ function createCloudSpriteTexture(): THREE.CanvasTexture {
 function CloudHorizonScenery({
   runtimeRef,
   quality,
+  neonEmissionScale,
 }: {
   runtimeRef: React.MutableRefObject<WorldRuntimeState>;
   quality: QualityLevel;
+  neonEmissionScale: number;
 }) {
   const gl = useThree((s) => s.gl);
   const rainCount = quality === 'low' ? 48 : 112;
@@ -2897,7 +2929,7 @@ function CloudHorizonScenery({
           map={gridTex}
           emissiveMap={gridTex}
           emissive="#3da8ff"
-          emissiveIntensity={0.68}
+          emissiveIntensity={0.68 * neonEmissionScale}
           roughness={0.4}
           metalness={0.5}
           polygonOffset
@@ -2915,7 +2947,7 @@ function CloudHorizonScenery({
         <meshStandardMaterial
           color="#ffffff"
           emissive="#1e6e88"
-          emissiveIntensity={0.65}
+          emissiveIntensity={0.65 * neonEmissionScale}
           roughness={0.55}
           flatShading
         />
@@ -3269,8 +3301,10 @@ function updateEmbankmentFromCenterCache(geo: THREE.BufferGeometry, side: -1 | 1
  */
 function CausewayEmbankmentScenery({
   runtimeRef,
+  neonEmissionScale,
 }: {
   runtimeRef: React.MutableRefObject<WorldRuntimeState>;
+  neonEmissionScale: number;
 }) {
   const gl = useThree((s) => s.gl);
   const waterHalfWidth = 360;
@@ -3767,7 +3801,7 @@ function CausewayEmbankmentScenery({
           map={embTextures.map}
           emissiveMap={embTextures.emissiveMap}
           emissive="#32c8ff"
-          emissiveIntensity={0.55}
+          emissiveIntensity={0.55 * neonEmissionScale}
           roughness={0.78}
           metalness={0.26}
           polygonOffset
@@ -3780,7 +3814,7 @@ function CausewayEmbankmentScenery({
           map={embTextures.map}
           emissiveMap={embTextures.emissiveMap}
           emissive="#32c8ff"
-          emissiveIntensity={0.55}
+          emissiveIntensity={0.55 * neonEmissionScale}
           roughness={0.78}
           metalness={0.26}
           polygonOffset
@@ -3871,25 +3905,51 @@ function CausewayEmbankmentScenery({
   );
 }
 
-export function SceneryThemes({ runtimeRef, sceneryTheme, quality }: SceneryThemesProps) {
+export function SceneryThemes({
+  runtimeRef,
+  sceneryTheme,
+  quality,
+  neonEmissionScale,
+}: SceneryThemesProps) {
   return (
     <group>
       <UnifiedSynthwaveSky theme={sceneryTheme} runtimeRef={runtimeRef} />
       {sceneryTheme === 'neon-city' && (
-        <NeonCityScenery runtimeRef={runtimeRef} variant="classic" />
+        <NeonCityScenery
+          runtimeRef={runtimeRef}
+          variant="classic"
+          neonEmissionScale={neonEmissionScale}
+        />
       )}
       {sceneryTheme === 'neon-city-night' && (
-        <NeonCityScenery runtimeRef={runtimeRef} variant="night-skyline" />
+        <NeonCityScenery
+          runtimeRef={runtimeRef}
+          variant="night-skyline"
+          neonEmissionScale={neonEmissionScale}
+        />
       )}
       {sceneryTheme === 'neon-city-morning' && (
-        <NeonCityScenery runtimeRef={runtimeRef} variant="morning-city" />
+        <NeonCityScenery
+          runtimeRef={runtimeRef}
+          variant="morning-city"
+          neonEmissionScale={neonEmissionScale}
+        />
       )}
-      {sceneryTheme === 'palm-grove' && <PalmGroveScenery runtimeRef={runtimeRef} />}
+      {sceneryTheme === 'palm-grove' && (
+        <PalmGroveScenery runtimeRef={runtimeRef} neonEmissionScale={neonEmissionScale} />
+      )}
       {sceneryTheme === 'cloud-horizon' && (
-        <CloudHorizonScenery runtimeRef={runtimeRef} quality={quality} />
+        <CloudHorizonScenery
+          runtimeRef={runtimeRef}
+          quality={quality}
+          neonEmissionScale={neonEmissionScale}
+        />
       )}
       {sceneryTheme === 'causeway-embankment' && (
-        <CausewayEmbankmentScenery runtimeRef={runtimeRef} />
+        <CausewayEmbankmentScenery
+          runtimeRef={runtimeRef}
+          neonEmissionScale={neonEmissionScale}
+        />
       )}
     </group>
   );

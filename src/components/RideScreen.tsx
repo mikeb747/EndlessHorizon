@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
-import { Monitor, Smartphone } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Maximize2, Minimize2, Monitor, Smartphone } from 'lucide-react';
 import { ControlsBar } from './ControlsBar';
 import { DiagnosticsOverlay } from './DiagnosticsOverlay';
 import { HistoryGraph } from './HistoryGraph';
@@ -114,6 +114,26 @@ export function RideScreen() {
   const runState = useAppStore((s) => s.runState);
   const minimalMode = useAppStore((s) => s.minimalMode);
   const showDiagnostics = useAppStore((s) => s.showDiagnostics);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    const syncFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    syncFs();
+    document.addEventListener('fullscreenchange', syncFs);
+    return () => document.removeEventListener('fullscreenchange', syncFs);
+  }, []);
+
+  const handleToggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Fullscreen may be blocked in embedded iframe
+    }
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -216,28 +236,46 @@ export function RideScreen() {
 
   const rideMode = useAppStore((s) => s.rideMode);
 
+  const isFreeRide = rideMode === 'freeride';
+
   return (
     <main
-      className="ride-grid h-screen w-screen overflow-hidden bg-[#060412] p-2 sm:p-2.5 flex flex-col gap-2"
+      className="ride-grid relative h-screen w-screen overflow-hidden bg-[#060412] p-2 sm:p-2.5 flex flex-col gap-2"
       data-testid="ride-screen"
       data-run-state={runState}
       data-ride-mode={rideMode}
       data-minimal-mode={minimalMode ? 'on' : 'off'}
       data-modal-open={activeModal ?? 'none'}
     >
+      {/* Top-right fullscreen button pinned flush to viewport edge (zero top/right padding) */}
+      <button
+        type="button"
+        onClick={handleToggleFullscreen}
+        className="absolute top-0 right-0 z-30 w-9 h-9 rounded-bl-lg border-l border-b border-cyan-400/60 bg-[#0b0a22]/92 text-cyan-200 hover:bg-cyan-500/25 hover:text-white flex items-center justify-center transition-colors shadow-[0_0_12px_rgba(0,240,255,0.18)]"
+        aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+        title="Toggle Fullscreen (F)"
+        data-testid="btn-fullscreen"
+      >
+        {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+      </button>
+
       {/* Responsive Ride Grid:
-          - Desktop (md+): LeftPanel (Session Stats top-left + Workout Steps) spans all 3 rows on the left,
-            while TopHud, 3D World, and HistoryGraph share the exact same width on the right so toggling
-            the graph never shrinks the Workout Steps pane.
-          - Mobile (<md): TopHud & HistoryGraph span full width with the 56px LeftPanel rail beside 3D World. */}
-      <div className="flex-1 min-h-0 grid grid-cols-[56px_minmax(0,1fr)] md:grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] gap-2 overflow-hidden">
+          - Workout mode (md+): LeftPanel (Session Stats + Workout Steps) spans ALL 4 rows to the bottom edge,
+            while TopHud, 3D World, HistoryGraph, and ControlsBar share the right column width.
+          - Free Ride mode (md+): LeftPanel spans rows 1–3, and ControlsBar spans completely across the bottom.
+          - Mobile (<md): TopHud, HistoryGraph, and ControlsBar span full width. */}
+      <div className="flex-1 min-h-0 grid grid-cols-[56px_minmax(0,1fr)] md:grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto_auto] gap-2 overflow-hidden">
         {/* Top Telemetry HUD */}
         <div className="col-span-2 md:col-span-1 md:col-start-2 row-start-1 min-w-0">
           <TopHud />
         </div>
 
-        {/* Left Column: Top-Left Session Stats + Full-Height Workout Steps (desktop) / Icon Rail (mobile) */}
-        <div className="col-start-1 row-start-2 md:row-start-1 md:row-span-3 min-h-0 h-full">
+        {/* Left Column: Top-Left Session Stats + Workout Steps / Free Ride Zone */}
+        <div
+          className={`col-start-1 row-start-2 md:row-start-1 min-h-0 h-full ${
+            isFreeRide ? 'md:row-span-3' : 'md:row-span-4'
+          }`}
+        >
           <LeftPanel />
         </div>
 
@@ -252,10 +290,16 @@ export function RideScreen() {
             <HistoryGraph />
           </div>
         )}
-      </div>
 
-      {/* Bottom Touch-Friendly Controls Bar */}
-      <ControlsBar />
+        {/* Bottom Controls Bar: full width on Free Ride & mobile; right-column width when workout is loaded */}
+        <div
+          className={`row-start-4 min-w-0 ${
+            isFreeRide ? 'col-span-2' : 'col-span-2 md:col-span-1 md:col-start-2'
+          }`}
+        >
+          <ControlsBar />
+        </div>
+      </div>
 
       {/* Optional live diagnostics overlay (frame time, long tasks, max sample gap, step->ERG latency) */}
       {showDiagnostics && <DiagnosticsOverlay />}

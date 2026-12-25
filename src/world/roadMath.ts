@@ -485,7 +485,14 @@ export function updateRoadCurveLut(rt: WorldRuntimeState, dt = 0): void {
       const rate = 15.0 - smoothFar * 12.4;
       const alpha = 1 - Math.exp(-rate * safeDt);
       rt.curveLutX[i] += (_curveTargetX[i] - rt.curveLutX[i]) * alpha;
-      rt.curveLutSlopeX[i] += (_curveTargetSlopeX[i] - rt.curveLutSlopeX[i]) * alpha;
+    }
+    // Derive curveLutSlopeX directly from the smoothed curveLutX so tangent yaw
+    // matches the rendered road & sidewalk geometry 1:1 with zero lag mismatch.
+    for (let i = 0; i < n; i++) {
+      const iPrev = Math.max(0, i - 1);
+      const iNext = Math.min(n - 1, i + 1);
+      const spanZ = (iNext - iPrev) * dz;
+      rt.curveLutSlopeX[i] = spanZ > 1e-6 ? (rt.curveLutX[iNext] - rt.curveLutX[iPrev]) / spanZ : 0;
     }
   } else {
     rt.curveLutX.set(_curveTargetX);
@@ -717,6 +724,8 @@ export interface WorldRuntimeState {
   visibleStepGateCount: number;
   // Adaptive graphics governor scenery instance multiplier (1.0 normal, 0.5 degraded)
   sceneryScale: number;
+  // User-adjustable neon world emission intensity multiplier (0.0..2.0, default 1.0)
+  neonEmissionScale: number;
 }
 
 export function createWorldRuntime(): WorldRuntimeState {
@@ -774,5 +783,6 @@ export function createWorldRuntime(): WorldRuntimeState {
     stepGateStrength: new Float32Array(4),
     visibleStepGateCount: 0,
     sceneryScale: 1.0,
+    neonEmissionScale: 1.0,
   };
 }

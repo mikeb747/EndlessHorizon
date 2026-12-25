@@ -13,11 +13,16 @@ import { useAppStore } from './store/useAppStore';
 export default function App() {
   const screen = useAppStore((s) => s.screen);
   const activeModal = useAppStore((s) => s.activeModal);
+  const textScale = useAppStore((s) => s.textScale);
   const initSession = useAppStore((s) => s.initSession);
 
   useEffect(() => {
     initSession();
   }, [initSession]);
+
+  useEffect(() => {
+    document.documentElement.dataset.textSize = textScale;
+  }, [textScale]);
 
   return (
     <div className="h-screen w-screen overflow-hidden bg-[#060412] text-slate-100">
@@ -28,7 +33,7 @@ export default function App() {
       {screen === 'ride' && <RideScreen />}
 
       {activeModal === 'devices' && <DevicesModal />}
-      {activeModal === 'settings' && <SettingsModal />}
+      {(activeModal === 'settings' || activeModal === 'routes') && <SettingsModal />}
       {activeModal === 'summary' && <RideSummaryModal />}
       {activeModal === 'rides' && <SavedRidesModal />}
 

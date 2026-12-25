@@ -181,6 +181,16 @@ export function MainMenu() {
 
                 <button
                   type="button"
+                  onClick={() => setActiveModal('routes')}
+                  className="min-h-[52px] px-5 rounded-lg neon-frame-cyan font-display text-xs sm:text-sm font-bold tracking-wider text-cyan-100 hover:bg-cyan-500/20 flex items-center gap-2 transition-colors whitespace-nowrap"
+                  data-testid="menu-open-routes"
+                >
+                  <Route className="w-4 h-4" />
+                  Routes
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setActiveModal('rides')}
                   className="min-h-[52px] px-5 rounded-lg neon-frame-cyan font-display text-xs sm:text-sm font-bold tracking-wider text-cyan-100 hover:bg-cyan-500/20 flex items-center gap-2 transition-colors whitespace-nowrap"
                   data-testid="menu-open-saved-rides"
@@ -323,7 +333,7 @@ export function MainMenu() {
 
               <button
                 type="button"
-                onClick={() => setActiveModal('settings')}
+                onClick={() => setActiveModal('routes')}
                 data-testid="menu-gps-route-summary"
                 className="w-full min-h-[42px] px-3 rounded-md bg-[#0b0920] border border-cyan-500/35 hover:border-cyan-400/70 flex items-center justify-between gap-2 text-xs transition-colors"
               >
@@ -333,7 +343,14 @@ export function MainMenu() {
                     GPS Route:{' '}
                     <strong className="text-cyan-200">
                       {activeGpsRoute
-                        ? `${activeGpsRoute.name} · ${(activeGpsRoute.totalLengthM / 1000).toFixed(0)} km`
+                        ? (() => {
+                            const km = activeGpsRoute.totalLengthM / 1000;
+                            const kmText =
+                              km < 10 || Math.abs(km - Math.round(km)) >= 0.05
+                                ? km.toFixed(1)
+                                : km.toFixed(0);
+                            return `${activeGpsRoute.name} · ${kmText} km`;
+                          })()
                         : 'Ura-shima Loop'}
                     </strong>
                   </span>

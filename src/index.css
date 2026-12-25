@@ -1,14 +1,15 @@
 @import "@fontsource/orbitron/500.css";
 @import "@fontsource/orbitron/700.css";
 @import "@fontsource/orbitron/800.css";
-@import "@fontsource/rajdhani/500.css";
-@import "@fontsource/rajdhani/600.css";
-@import "@fontsource/rajdhani/700.css";
+@import "@fontsource/plus-jakarta-sans/500.css";
+@import "@fontsource/plus-jakarta-sans/600.css";
+@import "@fontsource/plus-jakarta-sans/700.css";
+@import "@fontsource/plus-jakarta-sans/800.css";
 @import "tailwindcss";
 
 @theme {
   --font-display: "Orbitron", ui-sans-serif, system-ui, sans-serif;
-  --font-sans: "Rajdhani", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
 }
 
 :root {
@@ -20,6 +21,46 @@
   --neon-magenta: #ff2a9d;
   --neon-orange: #ff7a18;
   --neon-violet: #9d4edd;
+
+  /* HUD readability tokens — Standard (upgraded larger, clearer default) */
+  --hud-panel-width: 286px;
+  --hud-panel-width-lg: 304px;
+  --hud-label-sm: 0.75rem;      /* 12px */
+  --hud-label-md: 0.8125rem;    /* 13px */
+  --hud-detail: 0.875rem;       /* 14px */
+  --hud-bar-text: 0.75rem;      /* 12px */
+  --hud-progress-h: 1.5rem;     /* 24px */
+  --hud-timer: 1.5rem;          /* 24px */
+  --hud-stat-label: 0.75rem;    /* 12px */
+  --hud-stat-value: 1.1875rem;  /* 19px */
+  --hud-stat-row: 0.8125rem;    /* 13px */
+  --hud-stat-row-val: 0.9375rem;/* 15px */
+  --hud-step-title: 0.84375rem; /* 13.5px */
+  --hud-step-watts: 0.8125rem;  /* 13px */
+  --hud-step-meta: 0.75rem;     /* 12px */
+  --hud-unit: 0.875rem;         /* 14px */
+  --hud-unit-power: 1.0625rem;  /* 17px */
+}
+
+:root[data-text-size="large"] {
+  /* Extra boost for distance / TV / trainer stands */
+  --hud-panel-width: 326px;
+  --hud-panel-width-lg: 348px;
+  --hud-label-sm: 0.875rem;      /* 14px */
+  --hud-label-md: 0.9375rem;     /* 15px */
+  --hud-detail: 1rem;            /* 16px */
+  --hud-bar-text: 0.875rem;      /* 14px */
+  --hud-progress-h: 1.875rem;    /* 30px */
+  --hud-timer: 1.875rem;         /* 30px */
+  --hud-stat-label: 0.875rem;    /* 14px */
+  --hud-stat-value: 1.375rem;    /* 22px */
+  --hud-stat-row: 0.9375rem;     /* 15px */
+  --hud-stat-row-val: 1.125rem;  /* 18px */
+  --hud-step-title: 0.96875rem;  /* 15.5px */
+  --hud-step-watts: 0.9375rem;   /* 15px */
+  --hud-step-meta: 0.875rem;     /* 14px */
+  --hud-unit: 1rem;              /* 16px */
+  --hud-unit-power: 1.25rem;     /* 20px */
 }
 
 html,
@@ -34,6 +75,8 @@ body,
   overflow: hidden;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 .font-display {
@@ -49,44 +92,165 @@ body,
   background: linear-gradient(180deg, rgba(11, 10, 32, 0.96) 0%, rgba(7, 6, 22, 0.96) 100%);
   border: 2px solid rgba(0, 240, 255, 0.78);
   box-shadow:
-    0 0 14px rgba(0, 240, 255, 0.24),
-    inset 0 0 18px rgba(0, 240, 255, 0.08);
+    0 0 12px rgba(0, 240, 255, 0.2),
+    inset 0 0 14px rgba(0, 240, 255, 0.06);
 }
 
 .neon-frame-magenta {
   background: linear-gradient(180deg, rgba(13, 9, 30, 0.95) 0%, rgba(8, 6, 22, 0.95) 100%);
   border: 2px solid rgba(255, 42, 157, 0.72);
   box-shadow:
-    0 0 14px rgba(255, 42, 157, 0.2),
-    inset 0 0 16px rgba(255, 42, 157, 0.07);
+    0 0 12px rgba(255, 42, 157, 0.16),
+    inset 0 0 14px rgba(255, 42, 157, 0.05);
 }
 
 .neon-frame-hud {
   background: linear-gradient(180deg, rgba(10, 9, 28, 0.96) 0%, rgba(6, 5, 19, 0.97) 100%);
   border: 2px solid rgba(0, 240, 255, 0.85);
   box-shadow:
-    0 0 18px rgba(0, 240, 255, 0.28),
-    0 0 32px rgba(255, 42, 157, 0.12),
-    inset 0 0 22px rgba(0, 240, 255, 0.09);
+    0 0 14px rgba(0, 240, 255, 0.22),
+    0 0 26px rgba(255, 42, 157, 0.09),
+    inset 0 0 18px rgba(0, 240, 255, 0.07);
 }
 
 .neon-progress-outline {
   border: 2px solid #ff8c1a;
   box-shadow:
-    0 0 10px rgba(255, 140, 26, 0.45),
-    inset 0 0 8px rgba(255, 140, 26, 0.2);
+    0 0 8px rgba(255, 140, 26, 0.35),
+    inset 0 0 6px rgba(255, 140, 26, 0.16);
 }
 
+/* Soft, crisp text halos for razor-sharp digit readability */
 .text-glow-cyan {
-  text-shadow: 0 0 14px rgba(0, 240, 255, 0.6);
+  text-shadow: 0 0 8px rgba(0, 240, 255, 0.32);
 }
 
 .text-glow-magenta {
-  text-shadow: 0 0 14px rgba(255, 42, 157, 0.6);
+  text-shadow: 0 0 8px rgba(255, 42, 157, 0.32);
 }
 
 .text-glow-amber {
-  text-shadow: 0 0 14px rgba(255, 165, 24, 0.6);
+  text-shadow: 0 0 8px rgba(255, 165, 24, 0.3);
+}
+
+/* Token-driven HUD sizing helpers */
+.hud-left-rail {
+  width: var(--hud-panel-width);
+}
+
+@media (min-width: 1024px) {
+  .hud-left-rail {
+    width: var(--hud-panel-width-lg);
+  }
+}
+
+/* ControlsBar self-measuring container queries: switch to icon-only before wrapping onto 2 lines */
+.controls-bar-container {
+  container-type: inline-size;
+  container-name: controlsbar;
+}
+
+.cb-label {
+  display: inline;
+}
+
+.cb-transport-label {
+  display: inline;
+}
+
+@container controlsbar (max-width: 970px) {
+  .cb-label {
+    display: none;
+  }
+}
+
+@container controlsbar (max-width: 740px) {
+  .cb-transport-label {
+    display: none;
+  }
+  .cb-group {
+    gap: 0.25rem;
+  }
+  .cb-btn {
+    min-width: 40px;
+    padding-left: 0.375rem;
+    padding-right: 0.375rem;
+  }
+  .cb-pct-btn {
+    min-width: 44px;
+    padding-left: 0.4rem;
+    padding-right: 0.4rem;
+  }
+  .cb-pct-readout {
+    padding-left: 0.45rem;
+    padding-right: 0.45rem;
+  }
+}
+
+.hud-label-sm {
+  font-size: var(--hud-label-sm);
+}
+
+.hud-label-md {
+  font-size: var(--hud-label-md);
+}
+
+.hud-detail {
+  font-size: var(--hud-detail);
+}
+
+.hud-bar-text {
+  font-size: var(--hud-bar-text);
+}
+
+.hud-progress-track {
+  height: var(--hud-progress-h);
+}
+
+.hud-timer {
+  font-size: var(--hud-timer);
+}
+
+.hud-stat-label {
+  font-size: var(--hud-stat-label);
+}
+
+.hud-stat-value {
+  font-size: var(--hud-stat-value);
+}
+
+.hud-stat-row {
+  font-size: var(--hud-stat-row);
+}
+
+.hud-stat-row-val {
+  font-size: var(--hud-stat-row-val);
+}
+
+.hud-step-title {
+  font-size: var(--hud-step-title);
+}
+
+.hud-step-watts {
+  font-size: var(--hud-step-watts);
+}
+
+.hud-step-meta {
+  font-size: var(--hud-step-meta);
+}
+
+.hud-unit {
+  font-size: var(--hud-unit);
+}
+
+.hud-unit-power {
+  font-size: var(--hud-unit-power);
+}
+
+.hud-bar-stroke {
+  text-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.95),
+    0 0 6px rgba(0, 0, 0, 0.85);
 }
 
 /* Custom sleek synthwave scrollbars for nested step list & modals */

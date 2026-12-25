@@ -167,24 +167,28 @@ export function getNeonCityBuildingLayout(variant: NeonCityVariantId): NeonCityB
 }
 
 /**
- * Compute world-fixed pose for a roadside building along a curved boulevard:
- * aligns Y-rotation to the road's local tangent (-atan(slopeX)) so the building stays
- * locked parallel to the street as the rider turns instead of twisting relative to the road,
- * and pushes lateral X clearance out slightly on sharp turns so rotated corners never clip sidewalks.
+ * Compute world-anchored road-perpendicular pose for a roadside building:
+ * offsets the building center strictly perpendicular to the curved road tangent at constant
+ * distance `latOffset` and aligns its facade flush to the sidewalk (`yaw = -atan(slopeX)`).
+ * Eliminates both the 90° camera-space wall-flipping spin around corners (seen at yaw=0) and
+ * lateral clearance sliding / sheared pivoting on sharp hairpins.
  */
 export function computeFixedBuildingPose(
   roadX: number,
   roadSlopeX: number,
   side: -1 | 1,
   latOffset: number,
-  depth: number
-): { x: number; yaw: number } {
+  _depth: number,
+  baseZ = 0
+): { x: number; z: number; yaw: number } {
   const safeSlope = Number.isFinite(roadSlopeX) ? roadSlopeX : 0;
-  const yaw = -Math.atan(safeSlope);
-  const cornerClearance = Math.max(0, depth) * 0.45 * Math.abs(Math.sin(yaw));
+  const alpha = Math.atan(safeSlope);
+  const cosA = Math.cos(alpha);
+  const sinA = Math.sin(alpha);
   return {
-    x: roadX + side * (latOffset + cornerClearance),
-    yaw,
+    x: roadX + side * latOffset * cosA,
+    z: baseZ + side * latOffset * sinA,
+    yaw: alpha === 0 ? 0 : -alpha,
   };
 }
 

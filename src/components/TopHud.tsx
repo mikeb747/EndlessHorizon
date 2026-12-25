@@ -49,21 +49,21 @@ export function TopHud() {
       aria-label="Live Ride Telemetry HUD"
     >
       {/* Row 1: Three big readouts — HEART RATE (left), POWER 3s AVG (center largest), CADENCE (right) */}
-      <div className="grid grid-cols-3 items-end gap-2 pb-1.5">
+      <div className="grid grid-cols-3 items-end gap-2 pb-1.5 pr-9 sm:pr-10">
         {/* Heart Rate (Left) */}
         <div className="flex flex-col items-start justify-end min-w-0">
-          <span className="text-[11px] sm:text-xs font-bold tracking-[0.16em] text-pink-300/90 uppercase whitespace-nowrap">
+          <span className="hud-label-md font-semibold tracking-[0.07em] text-pink-200 uppercase whitespace-nowrap">
             Heart Rate
           </span>
           <div className="flex items-baseline gap-1.5">
             <span
-              className="font-display font-extrabold tabular-nums leading-none text-pink-400 text-glow-magenta"
-              style={{ fontSize: 'clamp(1.65rem, 4.1cqi, 3.0rem)' }}
+              className="font-display font-extrabold tabular-nums leading-none text-pink-300 text-glow-magenta"
+              style={{ fontSize: 'clamp(1.7rem, 4.1cqi, 3.0rem)' }}
               data-testid="hud-hr"
             >
               {hrStatus.status === 'connected' ? heartRate : '--'}
             </span>
-            <span className="text-xs sm:text-sm font-semibold text-pink-200/75 uppercase">bpm</span>
+            <span className="hud-unit font-semibold text-pink-100/90 lowercase">bpm</span>
           </div>
         </div>
 
@@ -72,32 +72,32 @@ export function TopHud() {
           <div className="flex items-baseline gap-1.5">
             <span
               className="font-display font-extrabold tabular-nums leading-none text-white text-glow-cyan"
-              style={{ fontSize: 'clamp(2.2rem, 5.6cqi, 3.9rem)' }}
+              style={{ fontSize: 'clamp(2.25rem, 5.6cqi, 3.9rem)' }}
               data-testid="hud-power"
             >
               {power3sAvg}
             </span>
-            <span className="text-sm sm:text-base font-display font-bold text-cyan-300">W</span>
+            <span className="hud-unit-power font-bold text-cyan-200">W</span>
           </div>
-          <span className="text-[10px] sm:text-xs font-bold tracking-[0.2em] text-cyan-300/90 uppercase mt-0.5 whitespace-nowrap">
-            Power · 3s Average
+          <span className="hud-label-sm font-semibold tracking-[0.08em] text-cyan-200 uppercase mt-0.5 whitespace-nowrap">
+            Power · 3s Avg
           </span>
         </div>
 
         {/* Cadence (Right) */}
         <div className="flex flex-col items-end justify-end min-w-0">
-          <span className="text-[11px] sm:text-xs font-bold tracking-[0.16em] text-cyan-300/90 uppercase whitespace-nowrap">
+          <span className="hud-label-md font-semibold tracking-[0.07em] text-cyan-200 uppercase whitespace-nowrap">
             Cadence
           </span>
           <div className="flex items-baseline gap-1.5">
             <span
-              className="font-display font-extrabold tabular-nums leading-none text-cyan-300 text-glow-cyan"
-              style={{ fontSize: 'clamp(1.65rem, 4.1cqi, 3.0rem)' }}
+              className="font-display font-extrabold tabular-nums leading-none text-cyan-200 text-glow-cyan"
+              style={{ fontSize: 'clamp(1.7rem, 4.1cqi, 3.0rem)' }}
               data-testid="hud-cadence"
             >
               {cadence}
             </span>
-            <span className="text-xs sm:text-sm font-semibold text-cyan-200/75 uppercase">rpm</span>
+            <span className="hud-unit font-semibold text-cyan-100/90 lowercase">rpm</span>
           </div>
         </div>
       </div>
@@ -107,20 +107,20 @@ export function TopHud() {
         className="h-[2px] w-full my-1.5"
         style={{
           background:
-            'linear-gradient(90deg, rgba(255,42,157,0.85) 0%, rgba(0,240,255,0.95) 50%, rgba(255,42,157,0.85) 100%)',
-          boxShadow: '0 0 10px rgba(0,240,255,0.55)',
+            'linear-gradient(90deg, rgba(255,42,157,0.8) 0%, rgba(0,240,255,0.9) 50%, rgba(255,42,157,0.8) 100%)',
+          boxShadow: '0 0 8px rgba(0,240,255,0.35)',
         }}
       />
 
       {/* Row 2: Status Strip — Workout Step Progress OR Free Ride Zone & Grade Strip */}
-      <div className="grid grid-cols-[minmax(84px,120px)_1fr_minmax(84px,120px)] sm:grid-cols-[140px_1fr_140px] items-center gap-2 sm:gap-4 pt-1">
+      <div className="grid grid-cols-[minmax(96px,148px)_1fr_minmax(96px,148px)] sm:grid-cols-[minmax(136px,176px)_1fr_minmax(136px,176px)] items-center gap-2.5 sm:gap-4 pt-1">
         {/* Left Metric */}
         <div className="flex flex-col items-start min-w-0">
-          <span className="text-[10px] font-bold tracking-[0.12em] text-slate-400 uppercase leading-tight">
-            {isFreeRide ? 'Ride Time' : 'Step Time Complete'}
+          <span className="hud-label-sm font-semibold tracking-[0.04em] text-slate-200 leading-tight whitespace-nowrap">
+            {isFreeRide ? 'Ride Time' : 'Step Elapsed'}
           </span>
           <span
-            className="font-display text-lg sm:text-2xl font-bold tabular-nums text-cyan-200 leading-tight mt-0.5"
+            className="hud-timer font-extrabold tabular-nums text-cyan-200 leading-tight mt-0.5"
             data-testid="hud-step-elapsed"
           >
             {formatClock(isFreeRide ? elapsedSec : stepElapsed)}
@@ -132,27 +132,27 @@ export function TopHud() {
           {isFreeRide ? (
             <>
               <div
-                className="w-full text-center text-xs sm:text-sm font-bold tracking-wide truncate"
+                className="hud-detail w-full text-center font-semibold tracking-[0.01em] truncate"
                 data-testid="hud-step-details"
               >
-                <span className="text-slate-100">Free Ride</span>
-                <span className="mx-1.5 text-slate-500">·</span>
-                <span className="font-display" style={{ color: zone.glowHex }}>
+                <span className="text-white">Free Ride</span>
+                <span className="mx-1.5 text-slate-400">·</span>
+                <span className="font-bold" style={{ color: zone.glowHex }}>
                   {zone.code} {zone.shortName} ({freeRideRange.minWatts}–{freeRideRange.maxWatts} W)
                 </span>
-                <span className="mx-1.5 text-slate-500">·</span>
+                <span className="mx-1.5 text-slate-400">·</span>
                 <span className="text-slate-100">
-                  Target <span className="font-display text-white">{targetWatts} W</span>
+                  Target <span className="font-bold tabular-nums text-white">{targetWatts} W</span>
                 </span>
-                <span className="mx-1.5 text-slate-500">·</span>
-                <span className={trainerStatus.ergControlActive ? 'text-cyan-300' : 'text-amber-300'}>
+                <span className="mx-1.5 text-slate-400">·</span>
+                <span className={trainerStatus.ergControlActive ? 'text-cyan-200 font-bold' : 'text-amber-200 font-bold'}>
                   {ergLabel}
                 </span>
               </div>
 
               {/* Zone Range Position Bar with user mid-range marker */}
               <div
-                className="neon-progress-outline relative w-full h-4 sm:h-5 rounded bg-[#070516] overflow-hidden mt-1.5"
+                className="neon-progress-outline hud-progress-track relative w-full rounded bg-[#070516] overflow-hidden mt-1.5"
                 role="progressbar"
                 aria-label="Free ride ERG target within zone range"
                 aria-valuemin={freeRideRange.minWatts}
@@ -165,16 +165,16 @@ export function TopHud() {
                   style={{
                     width: `${freeRideBarPct}%`,
                     backgroundColor: zone.hex,
-                    boxShadow: `0 0 14px ${zone.hex}`,
+                    boxShadow: `0 0 10px ${zone.hex}`,
                   }}
                 />
                 {/* Adjusted mid-range tick marker */}
                 <div
-                  className="absolute top-0 bottom-0 w-[2px] bg-white shadow-[0_0_6px_#ffffff]"
+                  className="absolute top-0 bottom-0 w-[2px] bg-white shadow-[0_0_5px_#ffffff]"
                   style={{ left: `${freeRideCenterPct}%` }}
                   aria-hidden="true"
                 />
-                <span className="absolute inset-0 flex items-center justify-between px-2 text-[10px] font-display font-bold tracking-wider text-white/95 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+                <span className="hud-bar-text hud-bar-stroke absolute inset-0 flex items-center justify-between px-2.5 font-bold tabular-nums tracking-[0.03em] text-white">
                   <span>{freeRideRange.minWatts}W</span>
                   <span>CTR {freeRideRange.centerWatts}W</span>
                   <span>{freeRideRange.maxWatts}W</span>
@@ -184,26 +184,26 @@ export function TopHud() {
           ) : (
             <>
               <div
-                className="w-full text-center text-xs sm:text-sm font-bold tracking-wide truncate"
+                className="hud-detail w-full text-center font-semibold tracking-[0.01em] truncate"
                 data-testid="hud-step-details"
               >
-                <span className="text-slate-100">
+                <span className="text-white">
                   {stepDurationLabel} {stepLabel} @{' '}
-                  <span className="font-display text-white">{targetWatts} W</span>
+                  <span className="font-bold tabular-nums text-white">{targetWatts} W</span>
                 </span>
-                <span className="mx-1.5 text-slate-500">·</span>
-                <span className="font-display" style={{ color: zone.glowHex }}>
+                <span className="mx-1.5 text-slate-400">·</span>
+                <span className="font-bold" style={{ color: zone.glowHex }}>
                   {zone.code} {zone.shortName}
                 </span>
-                <span className="mx-1.5 text-slate-500">·</span>
-                <span className={trainerStatus.ergControlActive ? 'text-cyan-300' : 'text-amber-300'}>
+                <span className="mx-1.5 text-slate-400">·</span>
+                <span className={trainerStatus.ergControlActive ? 'text-cyan-200 font-bold' : 'text-amber-200 font-bold'}>
                   {ergLabel}
                 </span>
               </div>
 
               {/* Progress Bar with orange neon outline filling in zone color */}
               <div
-                className="neon-progress-outline relative w-full h-4 sm:h-5 rounded bg-[#070516] overflow-hidden mt-1.5"
+                className="neon-progress-outline hud-progress-track relative w-full rounded bg-[#070516] overflow-hidden mt-1.5"
                 role="progressbar"
                 aria-label="Current step progress"
                 aria-valuemin={0}
@@ -215,10 +215,10 @@ export function TopHud() {
                   style={{
                     width: `${Math.max(0, Math.min(100, stepProgress * 100))}%`,
                     backgroundColor: zone.hex,
-                    boxShadow: `0 0 14px ${zone.hex}`,
+                    boxShadow: `0 0 10px ${zone.hex}`,
                   }}
                 />
-                <span className="absolute inset-0 flex items-center justify-center text-[10px] font-display font-bold tracking-widest text-white/95 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+                <span className="hud-bar-text hud-bar-stroke absolute inset-0 flex items-center justify-center font-bold tabular-nums tracking-[0.04em] text-white">
                   {Math.round(stepProgress * 100)}%
                 </span>
               </div>
@@ -228,11 +228,11 @@ export function TopHud() {
 
         {/* Right Metric */}
         <div className="flex flex-col items-end min-w-0">
-          <span className="text-[10px] font-bold tracking-[0.12em] text-slate-400 uppercase leading-tight text-right">
-            {isFreeRide ? 'Road Grade' : 'Step Time Remaining'}
+          <span className="hud-label-sm font-semibold tracking-[0.04em] text-slate-200 leading-tight text-right whitespace-nowrap">
+            {isFreeRide ? 'Road Grade' : 'Step Remaining'}
           </span>
           <span
-            className="font-display text-lg sm:text-2xl font-bold tabular-nums text-amber-300 leading-tight mt-0.5"
+            className="hud-timer font-extrabold tabular-nums text-amber-200 leading-tight mt-0.5"
             data-testid={isFreeRide ? 'hud-freeride-grade' : 'hud-step-remaining'}
           >
             {isFreeRide ? gradeText : formatClock(stepRemaining)}

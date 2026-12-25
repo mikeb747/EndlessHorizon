@@ -50,10 +50,10 @@ function StepWattsLabel({
   const lowW = getTargetWatts(powerLow, ftp, offsetPct);
   const highW = getTargetWatts(powerHigh, ftp, offsetPct);
   if (Math.abs(lowW - highW) <= 1) {
-    return <span className="font-display tabular-nums font-bold text-white">{lowW} W</span>;
+    return <span className="tabular-nums font-bold text-white">{lowW} W</span>;
   }
   return (
-    <span className="font-display tabular-nums font-bold text-white">
+    <span className="tabular-nums font-bold text-white">
       {lowW}–{highW} W
     </span>
   );
@@ -86,7 +86,11 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
 
   const [nowText, setNowText] = useState(() => formatTimeOfDay(new Date()));
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
-  const activeItemRef = useRef<HTMLDivElement | null>(null);
+  const stepsListRef = useRef<HTMLDivElement | null>(null);
+  const activeItemRef = useRef<HTMLElement | null>(null);
+  const setActiveItemRef = (el: HTMLElement | null) => {
+    activeItemRef.current = el;
+  };
 
   useEffect(() => {
     const id = window.setInterval(() => setNowText(formatTimeOfDay(new Date())), 1000);
@@ -97,10 +101,21 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
   const currentStepProgress = activeSnapshot?.stepProgress ?? 0;
   const remainingTotal = Math.max(0, activeWorkout.totalDuration - elapsedSec);
 
-  // Auto-scroll active step into view whenever stepIndex changes
+  // Auto-scroll the workout steps list once the active step passes halfway down the pane,
+  // keeping it vertically centered until scrolled all the way to the bottom.
   useEffect(() => {
-    if (activeItemRef.current) {
-      activeItemRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    const list = stepsListRef.current;
+    const item = activeItemRef.current;
+    if (!list || !item) return;
+
+    const listRect = list.getBoundingClientRect();
+    const itemRect = item.getBoundingClientRect();
+    const itemCenterInList = list.scrollTop + (itemRect.top - listRect.top) + itemRect.height / 2;
+    const maxScroll = Math.max(0, list.scrollHeight - list.clientHeight);
+    const targetScroll = Math.max(0, Math.min(maxScroll, itemCenterInList - list.clientHeight / 2));
+
+    if (Math.abs(list.scrollTop - targetScroll) > 1) {
+      list.scrollTo({ top: targetScroll, behavior: 'smooth' });
     }
   }, [currentStepIndex]);
 
@@ -117,13 +132,13 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
     return (
       <div
         key={node.id}
-        ref={isActive ? activeItemRef : undefined}
+        ref={isActive ? setActiveItemRef : undefined}
         className={`rounded-md border transition-colors ${
           isActive
-            ? 'bg-cyan-950/55 border-cyan-400/80'
+            ? 'bg-cyan-950/65 border-cyan-300/90'
             : isDone
-              ? 'bg-[#09081b]/55 border-slate-800/70 opacity-55'
-              : 'bg-[#0b0920]/75 border-slate-700/50 hover:border-cyan-500/45'
+              ? 'bg-[#09081b]/70 border-slate-700/60 opacity-80'
+              : 'bg-[#0d0b26]/90 border-slate-600/60 hover:border-cyan-400/60'
         }`}
       >
         <button
@@ -132,25 +147,28 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
             jumpToStep(node.stepIndex);
             onStepClick?.();
           }}
-          className="w-full text-left px-2.5 py-2 min-h-[44px] flex flex-col gap-1 focus-visible:outline-2 focus-visible:outline-cyan-400"
+          className="w-full text-left px-3 py-2.5 min-h-[46px] flex flex-col gap-1 focus-visible:outline-2 focus-visible:outline-cyan-400"
         >
-          <div className="flex items-center justify-between gap-2 text-xs leading-snug">
-            <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center justify-between gap-2 leading-snug">
+            <div className="flex items-center gap-2 min-w-0">
               {isDone ? (
-                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                <Check className="w-4 h-4 text-emerald-300 shrink-0" aria-hidden="true" />
               ) : (
                 <span
-                  className="w-2 h-2 rounded-xs shrink-0"
+                  className="w-2.5 h-2.5 rounded-xs shrink-0"
                   style={{ backgroundColor: zone.hex }}
                   aria-hidden="true"
                 />
               )}
-              <span className={`font-semibold truncate ${isActive ? 'text-white' : 'text-slate-200'}`}>
+              <span
+                className={`hud-step-title font-semibold truncate ${
+                  isActive ? 'text-white' : isDone ? 'text-slate-200' : 'text-slate-100'
+                }`}
+              >
                 {formatShortDuration(node.duration)} {node.label}
               </span>
             </div>
-            <span className="shrink-0 text-[11px] text-slate-300">
-              @{' '}
+            <span className="hud-step-watts shrink-0 font-medium text-slate-200 tabular-nums">
               <StepWattsLabel
                 powerLow={node.powerLow}
                 powerHigh={node.powerHigh}
@@ -161,7 +179,7 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
           </div>
 
           {isActive && (
-            <div className="w-full h-1.5 rounded-full bg-slate-900/90 overflow-hidden mt-0.5">
+            <div className="w-full h-2 rounded-full bg-slate-900/95 overflow-hidden mt-0.5">
               <div
                 className="h-full transition-[width] duration-300"
                 style={{
@@ -188,17 +206,17 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
     return (
       <div
         key={node.id}
-        ref={isGroupActive ? activeItemRef : undefined}
+        ref={isGroupActive && isCollapsed ? setActiveItemRef : undefined}
         className={`rounded-md border transition-colors ${
           isGroupActive
-            ? 'bg-[#130d2e]/85 border-pink-400/80'
+            ? 'bg-[#160f35]/90 border-pink-300/90'
             : isGroupDone
-              ? 'bg-[#09081b]/55 border-slate-800/70 opacity-55'
-              : 'bg-[#0b0920]/75 border-slate-700/50'
+              ? 'bg-[#09081b]/70 border-slate-700/60 opacity-80'
+              : 'bg-[#0d0b26]/90 border-slate-600/60'
         }`}
       >
         {/* Group Header Row */}
-        <div className="flex items-center justify-between gap-1 px-2 py-1.5 min-h-[44px]">
+        <div className="flex items-center justify-between gap-1 px-2.5 py-2 min-h-[46px]">
           <button
             type="button"
             onClick={() => toggleGroup(node.id)}
@@ -206,23 +224,23 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
             className="flex items-center gap-1.5 text-left min-w-0 flex-1 py-1 focus-visible:outline-2 focus-visible:outline-cyan-400"
           >
             {isCollapsed ? (
-              <ChevronRight className="w-4 h-4 text-cyan-300 shrink-0" aria-hidden="true" />
+              <ChevronRight className="w-4 h-4 text-cyan-200 shrink-0" aria-hidden="true" />
             ) : (
-              <ChevronDown className="w-4 h-4 text-cyan-300 shrink-0" aria-hidden="true" />
+              <ChevronDown className="w-4 h-4 text-cyan-200 shrink-0" aria-hidden="true" />
             )}
             {isGroupDone && (
-              <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+              <Check className="w-4 h-4 text-emerald-300 shrink-0" aria-hidden="true" />
             )}
-            <span className="font-display text-xs font-bold text-pink-300 shrink-0">
+            <span className="hud-step-title font-bold tabular-nums text-pink-200 shrink-0">
               {node.repeat}×
             </span>
-            <span className="text-xs font-semibold text-slate-100 truncate">
+            <span className="hud-step-title font-semibold text-white truncate">
               {node.label}
             </span>
           </button>
 
           {isGroupActive && currentRepeat !== null ? (
-            <span className="font-display text-xs font-bold tabular-nums text-cyan-300 shrink-0 px-1.5">
+            <span className="hud-step-watts font-bold tabular-nums text-cyan-200 shrink-0 px-1.5">
               {currentRepeat}/{node.repeat}
             </span>
           ) : (
@@ -232,7 +250,7 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
                 jumpToStep(node.firstStepIndex);
                 onStepClick?.();
               }}
-              className="text-[11px] font-semibold text-cyan-300/80 hover:text-cyan-200 px-1.5 py-1 shrink-0"
+              className="hud-step-meta font-semibold tabular-nums text-cyan-200 hover:text-white px-1.5 py-1 shrink-0"
               aria-label={`Jump to ${node.label}`}
             >
               {formatShortDuration(node.totalDuration)}
@@ -242,7 +260,7 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
 
         {/* Nested Child Steps inside { ... } */}
         {!isCollapsed && (
-          <div className="pl-5 pr-2.5 pb-2 space-y-1.5">
+          <div className="pl-5 pr-2.5 pb-2.5 space-y-1.5">
             {node.childrenTemplate.map((child, idx) => {
               const childZone = getPowerZone(child.powerLow);
               const isChildActive = isGroupActive && activeChildIdx === idx;
@@ -253,30 +271,30 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
               return (
                 <button
                   key={`${node.id}-tpl-${idx}`}
+                  ref={isChildActive ? setActiveItemRef : undefined}
                   type="button"
                   onClick={() => {
                     jumpToStep(targetStepIdx);
                     onStepClick?.();
                   }}
-                  className={`w-full text-left rounded px-2 py-1.5 border transition-colors ${
+                  className={`w-full text-left rounded px-2.5 py-2 border transition-colors ${
                     isChildActive
-                      ? 'bg-[#1c1340] border-cyan-400/80'
-                      : 'bg-[#080719]/80 border-slate-800/80 hover:border-cyan-500/40'
+                      ? 'bg-[#20164a] border-cyan-300/90'
+                      : 'bg-[#09081c]/90 border-slate-700/70 hover:border-cyan-400/60'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-1.5 min-w-0">
+                  <div className="flex items-center justify-between gap-2 leading-snug">
+                    <div className="flex items-center gap-2 min-w-0">
                       <span
-                        className="w-2 h-2 rounded-xs shrink-0"
+                        className="w-2.5 h-2.5 rounded-xs shrink-0"
                         style={{ backgroundColor: childZone.hex }}
                         aria-hidden="true"
                       />
-                      <span className="font-semibold text-slate-200 truncate">
+                      <span className="hud-step-title font-semibold text-slate-100 truncate">
                         {formatShortDuration(child.duration)} {child.label}
                       </span>
                     </div>
-                    <span className="shrink-0 text-[11px] text-slate-300">
-                      @{' '}
+                    <span className="hud-step-watts shrink-0 font-medium text-slate-200 tabular-nums">
                       <StepWattsLabel
                         powerLow={child.powerLow}
                         powerHigh={child.powerHigh}
@@ -287,7 +305,7 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
                   </div>
 
                   {isChildActive && (
-                    <div className="w-full h-1.5 rounded-full bg-slate-900 mt-1.5 overflow-hidden">
+                    <div className="w-full h-2 rounded-full bg-slate-900 mt-1.5 overflow-hidden">
                       <div
                         className="h-full transition-[width] duration-300"
                         style={{
@@ -310,49 +328,67 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
     <div className="flex flex-col gap-2 h-full min-h-0">
       {/* Box 1: Top-Left Corner Session Stats Box (Time of Day, TSS, Calories, Elapsed, Remaining/Distance) */}
       <section
-        className="neon-frame-cyan rounded-lg px-3 py-2 shrink-0 space-y-1"
+        className="neon-frame-cyan rounded-lg px-3.5 py-2.5 shrink-0 space-y-2"
         aria-label="Session Statistics"
       >
-        <div className="flex items-center justify-between border-b border-cyan-500/25 pb-1">
-          <span className="text-[11px] font-bold tracking-[0.14em] text-cyan-300/90 uppercase">
+        <div className="flex items-center justify-between gap-2 pb-0.5">
+          <span className="hud-stat-label font-semibold tracking-[0.05em] text-cyan-200">
             Time of Day
           </span>
-          <span className="font-display text-sm sm:text-base font-bold tabular-nums text-white" data-testid="stats-clock">
+          <span
+            className="hud-stat-value font-extrabold tabular-nums text-white leading-none"
+            data-testid="stats-clock"
+          >
             {nowText}
           </span>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 gap-3">
           <div>
-            <div className="text-[10px] font-bold tracking-[0.14em] text-slate-400 uppercase">
+            <div className="hud-stat-label font-semibold tracking-[0.05em] text-slate-200">
               TSS
             </div>
-            <div className="font-display text-base sm:text-lg font-bold tabular-nums text-cyan-200 leading-tight" data-testid="stats-tss">
+            <div
+              className="hud-stat-value font-extrabold tabular-nums text-cyan-200 leading-tight"
+              data-testid="stats-tss"
+            >
               {liveTss.toFixed(1)}
             </div>
           </div>
           <div className="text-right">
-            <div className="text-[10px] font-bold tracking-[0.14em] text-slate-400 uppercase">
+            <div className="hud-stat-label font-semibold tracking-[0.05em] text-slate-200">
               Calories
             </div>
-            <div className="font-display text-base sm:text-lg font-bold tabular-nums text-pink-300 leading-tight" data-testid="stats-calories">
-              {calories} <span className="text-[11px] font-sans text-pink-200/75">kcal</span>
+            <div
+              className="hud-stat-value font-extrabold tabular-nums text-pink-200 leading-tight"
+              data-testid="stats-calories"
+            >
+              {calories}{' '}
+              <span className="hud-step-meta font-semibold text-pink-100/85">kcal</span>
             </div>
           </div>
         </div>
 
-        <div className="space-y-0.5 border-t border-cyan-500/20 pt-1">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-bold tracking-[0.1em] text-slate-400 uppercase">Elapsed Time</span>
-            <span className="font-display text-sm font-bold tabular-nums text-slate-100" data-testid="stats-elapsed">
+        <div className="space-y-1 pt-0.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="hud-stat-row font-semibold text-slate-200">
+              Elapsed Time
+            </span>
+            <span
+              className="hud-stat-row-val font-extrabold tabular-nums text-white"
+              data-testid="stats-elapsed"
+            >
               {formatClock(elapsedSec)}
             </span>
           </div>
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-bold tracking-[0.1em] text-slate-400 uppercase">
-              {isFreeRide ? 'Distance' : 'Remaining Time'}
+          <div className="flex items-center justify-between gap-2">
+            <span className="hud-stat-row font-semibold text-slate-200">
+              {isFreeRide ? 'Distance' : 'Remaining'}
             </span>
-            <span className="font-display text-sm font-bold tabular-nums text-amber-300" data-testid="stats-remaining">
+            <span
+              className="hud-stat-row-val font-extrabold tabular-nums text-amber-200"
+              data-testid="stats-remaining"
+            >
               {isFreeRide ? `${(rideDistanceM / 1000).toFixed(2)} km` : formatClock(remainingTotal)}
             </span>
           </div>
@@ -366,26 +402,26 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
           aria-label="Free Ride Zone and ERG Target Control"
           data-testid="freeride-panel"
         >
-          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-pink-500/25 shrink-0">
-            <span className="text-[11px] font-bold tracking-[0.14em] text-pink-300 uppercase">
+          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-pink-500/30 shrink-0">
+            <span className="hud-label-sm font-bold tracking-[0.06em] text-pink-200 uppercase">
               Free Ride Zone
             </span>
-            <span className="font-display text-[11px] font-bold text-cyan-200 tabular-nums">
+            <span className="hud-step-meta font-bold text-cyan-200 tabular-nums">
               ERG {freeRideTargetWatts} W
             </span>
           </div>
 
           {/* Mid-Range ±5 W Adjuster */}
-          <div className="rounded-md bg-[#09071c] border border-cyan-500/35 p-2 shrink-0 space-y-1.5">
-            <div className="flex items-center justify-between text-[10px] font-bold tracking-[0.12em] text-slate-400 uppercase">
-              <span>Mid-Range Center (±{FREE_RIDE_WATT_STEP}W)</span>
+          <div className="rounded-md bg-[#09071c] border border-cyan-500/40 p-2.5 shrink-0 space-y-2">
+            <div className="flex items-center justify-between hud-step-meta font-semibold text-slate-200">
+              <span>Center (±{FREE_RIDE_WATT_STEP}W)</span>
               <button
                 type="button"
                 onClick={resetFreeRideOffset}
-                className="text-cyan-300 hover:text-white flex items-center gap-1"
+                className="text-cyan-200 hover:text-white flex items-center gap-1 font-semibold"
                 aria-label="Reset mid-range wattage offset"
               >
-                <RotateCcw className="w-3 h-3" />
+                <RotateCcw className="w-3.5 h-3.5" />
                 Reset
               </button>
             </div>
@@ -394,7 +430,7 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
               <button
                 type="button"
                 onClick={() => adjustFreeRideWatts(-FREE_RIDE_WATT_STEP)}
-                className="min-h-[48px] min-w-[58px] px-2 rounded-md bg-pink-500/15 border border-pink-400/60 text-pink-200 hover:bg-pink-500/30 font-display text-xs font-bold flex items-center justify-center gap-0.5 transition-colors"
+                className="min-h-[48px] min-w-[58px] px-2 rounded-md bg-pink-500/18 border border-pink-300/70 text-pink-100 hover:bg-pink-500/30 hud-step-watts font-bold flex items-center justify-center gap-0.5 transition-colors"
                 aria-label="Decrease Free Ride center by 5 watts"
                 data-testid="panel-freeride-down"
               >
@@ -404,12 +440,12 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
 
               <div className="flex flex-col items-center leading-tight min-w-0">
                 <span
-                  className="font-display text-base font-extrabold tabular-nums text-white"
+                  className="hud-stat-value font-extrabold tabular-nums text-white"
                   data-testid="panel-freeride-center"
                 >
                   {freeRideRange.centerWatts} W
                 </span>
-                <span className="text-[11px] font-semibold tabular-nums text-cyan-300">
+                <span className="hud-step-meta font-semibold tabular-nums text-cyan-200">
                   {freeRideRange.clampedOffsetWatts >= 0 ? '+' : ''}
                   {freeRideRange.clampedOffsetWatts} W
                 </span>
@@ -418,7 +454,7 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
               <button
                 type="button"
                 onClick={() => adjustFreeRideWatts(FREE_RIDE_WATT_STEP)}
-                className="min-h-[48px] min-w-[58px] px-2 rounded-md bg-cyan-500/15 border border-cyan-400/60 text-cyan-200 hover:bg-cyan-500/30 font-display text-xs font-bold flex items-center justify-center gap-0.5 transition-colors"
+                className="min-h-[48px] min-w-[58px] px-2 rounded-md bg-cyan-500/18 border border-cyan-300/70 text-cyan-100 hover:bg-cyan-500/30 hud-step-watts font-bold flex items-center justify-center gap-0.5 transition-colors"
                 aria-label="Increase Free Ride center by 5 watts"
                 data-testid="panel-freeride-up"
               >
@@ -427,8 +463,8 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
               </button>
             </div>
 
-            <div className="text-[11px] text-center text-slate-400 tabular-nums">
-              Range: <strong className="text-slate-200">{freeRideRange.minWatts}–{freeRideRange.maxWatts} W</strong> (max 15% grade)
+            <div className="hud-step-meta text-center text-slate-200 tabular-nums">
+              Range: <strong className="text-white">{freeRideRange.minWatts}–{freeRideRange.maxWatts} W</strong> (max 15%)
             </div>
           </div>
 
@@ -446,14 +482,14 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
                     setFreeRideZone(z);
                     onStepClick?.();
                   }}
-                  className={`w-full min-h-[48px] px-2.5 py-2 rounded-md border text-left transition-colors flex items-center justify-between gap-2 ${
+                  className={`w-full min-h-[50px] px-2.5 py-2 rounded-md border text-left transition-colors flex items-center justify-between gap-2 ${
                     isSelected
                       ? 'bg-[#1a123d] border-2 text-white'
-                      : 'bg-[#0b0920]/80 border-slate-700/65 text-slate-200 hover:border-cyan-400/55'
+                      : 'bg-[#0d0b26]/90 border-slate-600/65 text-slate-100 hover:border-cyan-400/60'
                   }`}
                   style={
                     isSelected
-                      ? { borderColor: info.hex, boxShadow: `0 0 12px ${info.hex}44` }
+                      ? { borderColor: info.hex, boxShadow: `0 0 10px ${info.hex}38` }
                       : undefined
                   }
                   aria-pressed={isSelected}
@@ -461,21 +497,21 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <span
-                      className="w-2.5 h-6 rounded-xs shrink-0"
+                      className="w-2.5 h-7 rounded-xs shrink-0"
                       style={{ backgroundColor: info.hex }}
                       aria-hidden="true"
                     />
                     <div className="min-w-0">
-                      <div className="font-display text-xs font-bold leading-tight truncate">
+                      <div className="hud-step-title font-bold leading-tight truncate">
                         {info.code} · {info.shortName}
                       </div>
-                      <div className="text-[11px] text-slate-400 leading-tight truncate">
+                      <div className="hud-step-meta text-slate-200 leading-tight truncate">
                         {info.name}
                       </div>
                     </div>
                   </div>
 
-                  <span className="font-display text-xs font-bold tabular-nums text-cyan-200 shrink-0">
+                  <span className="hud-step-watts font-bold tabular-nums text-cyan-200 shrink-0">
                     {range.minWatts}–{range.maxWatts}W
                   </span>
                 </button>
@@ -485,19 +521,20 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
         </section>
       ) : (
         <section
-          className="neon-frame-magenta rounded-lg p-2 flex-1 min-h-0 flex flex-col"
+          className="neon-frame-magenta rounded-lg p-2.5 flex-1 min-h-0 flex flex-col"
           aria-label="Workout Steps"
         >
-          <div className="flex items-center justify-between gap-2 pb-1.5 mb-1 border-b border-pink-500/25 shrink-0">
-            <span className="text-[11px] font-bold tracking-[0.14em] text-pink-300 uppercase">
+          <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-pink-500/30 shrink-0">
+            <span className="hud-label-sm font-bold tracking-[0.06em] text-pink-200 uppercase">
               Workout Steps
             </span>
-            <span className="text-[11px] font-semibold text-slate-400 tabular-nums">
+            <span className="hud-step-meta font-semibold text-slate-200 tabular-nums">
               {currentStepIndex + 1} / {activeWorkout.timeline.length}
             </span>
           </div>
 
           <div
+            ref={stepsListRef}
             className="synth-scroll flex-1 min-h-0 overflow-y-auto space-y-1.5 pr-1"
             data-testid="workout-steps-list"
           >
@@ -520,8 +557,8 @@ export function LeftPanel() {
 
   return (
     <>
-      {/* Desktop & 1146px Portrait Full Left Column (260-272px wide) */}
-      <aside className="hidden md:flex flex-col w-[264px] lg:w-[276px] h-full min-h-0 shrink-0">
+      {/* Desktop & 1146px Portrait Full Left Column (token-driven width for Standard / Large) */}
+      <aside className="hidden md:flex flex-col hud-left-rail h-full min-h-0 shrink-0">
         <LeftPanelContent />
       </aside>
 

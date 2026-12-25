@@ -343,6 +343,7 @@ const EDGE_CORE_FRAGMENT_SHADER = `
 const EDGE_HALO_FRAGMENT_SHADER = `
   uniform vec3 uZoneColor;
   uniform float uFlash;
+  uniform float uEmissionScale;
 
   varying vec2 vUv;
   #include <fog_pars_fragment>
@@ -351,8 +352,8 @@ const EDGE_HALO_FRAGMENT_SHADER = `
     // Smooth Gaussian additive glow halo so road edges shine vividly even when Bloom is OFF
     float d = (vUv.x - 0.5) * 2.0;
     float halo = exp(-d * d * 4.4);
-    float alpha = halo * (0.42 + uFlash * 0.28);
-    vec3 col = uZoneColor * (1.28 + uFlash * 0.85) * halo;
+    float alpha = halo * (0.42 + uFlash * 0.28) * clamp(uEmissionScale, 0.0, 2.0);
+    vec3 col = uZoneColor * (1.28 + uFlash * 0.85) * halo * uEmissionScale;
 
     gl_FragColor = vec4(col, alpha);
     #include <fog_fragment>
@@ -511,6 +512,7 @@ export function NeonRoad({ runtimeRef, zoneHex, sceneryTheme, quality }: NeonRoa
           uRoadBank: { value: bankUniforms },
           uZoneColor: { value: new THREE.Color('#00e5ff') },
           uFlash: { value: 0 },
+          uEmissionScale: { value: 1.0 },
         },
       ]),
       vertexShader: ROAD_VERTEX_SHADER,
@@ -600,11 +602,14 @@ export function NeonRoad({ runtimeRef, zoneHex, sceneryTheme, quality }: NeonRoa
       stepGateStrengthUniform[i] = rt.stepGateStrength[i];
     }
 
+    const emScale = rt.neonEmissionScale;
     (materials.edgeCore.uniforms.uZoneColor.value as THREE.Color).copy(_currentColor);
-    materials.edgeCore.uniforms.uFlash.value = rt.edgeFlash;
+    materials.edgeCore.uniforms.uGlowMult.value = 2.1 * emScale;
+    materials.edgeCore.uniforms.uFlash.value = rt.edgeFlash * emScale;
 
     (materials.edgeHalo.uniforms.uZoneColor.value as THREE.Color).copy(_currentColor);
     materials.edgeHalo.uniforms.uFlash.value = rt.edgeFlash;
+    materials.edgeHalo.uniforms.uEmissionScale.value = emScale;
 
     _centerColor.set(
       sceneryTheme === 'neon-city-morning'
@@ -619,7 +624,7 @@ export function NeonRoad({ runtimeRef, zoneHex, sceneryTheme, quality }: NeonRoa
     );
     (materials.centerGlow.uniforms.uCenterColor.value as THREE.Color).copy(_centerColor);
     materials.centerGlow.uniforms.uOpacity.value =
-      (sceneryTheme === 'palm-grove' ? 0.34 : 0.26) + rt.pedalPulse * 0.16;
+      ((sceneryTheme === 'palm-grove' ? 0.34 : 0.26) + rt.pedalPulse * 0.16) * emScale;
     materials.centerGlow.uniforms.uScrollOffset.value = scrollOffset;
   });
 

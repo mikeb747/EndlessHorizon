@@ -81,7 +81,7 @@ import {
 } from '../world/weatherSystem';
 
 export type AppScreen = 'menu' | 'library' | 'ride';
-export type ModalType = 'devices' | 'settings' | 'summary' | 'rides' | null;
+export type ModalType = 'devices' | 'settings' | 'routes' | 'summary' | 'rides' | null;
 export type SceneryTheme =
   | 'neon-city'
   | 'neon-city-night'
@@ -92,6 +92,7 @@ export type SceneryTheme =
 export type SceneryCycleMinutes = 0 | 5 | 10 | 15;
 export type QualityLevel = 'low' | 'medium' | 'high';
 export type FrameRateCap = 0 | 30 | 60 | 144;
+export type TextScale = 'standard' | 'large';
 export type WorkoutRunState = 'idle' | 'running' | 'paused' | 'completed';
 export type RideMode = 'workout' | 'freeride';
 
@@ -123,10 +124,20 @@ interface PersistedSettings {
   customGpsRouteName: string;
   customGpsRoutePoints: NormalizedPoint[];
   customGpsRouteClosed: boolean;
+  importedGpxName: string;
+  importedGpxPoints: NormalizedPoint[];
+  importedGpxDistanceKm: number;
+  importedGpxClosed: boolean;
+  importedGpxOriginLat: number | null;
+  importedGpxOriginLon: number | null;
   quality: QualityLevel;
   qualityOverride: QualityLevel | null;
   frameRateCap: FrameRateCap;
   particlesEnabled: boolean;
+  neonEmissionScale: number;
+  bloomFactor: number;
+  jerseyColor: string;
+  textScale: TextScale;
   minimalMode: boolean;
   showDiagnostics: boolean;
   showHoloCards: boolean;
@@ -159,7 +170,7 @@ const initialAutoQuality = detectRecommendedQuality();
 
 function loadPersistedSettings(): PersistedSettings {
   const defaults: PersistedSettings = {
-    ftp: 250,
+    ftp: 315,
     sceneryTheme: 'neon-city',
     sceneryCycleMinutes: 5,
     weatherMode: 'cycle',
@@ -169,10 +180,20 @@ function loadPersistedSettings(): PersistedSettings {
     customGpsRouteName: '',
     customGpsRoutePoints: [],
     customGpsRouteClosed: false,
+    importedGpxName: '',
+    importedGpxPoints: [],
+    importedGpxDistanceKm: 0,
+    importedGpxClosed: false,
+    importedGpxOriginLat: null,
+    importedGpxOriginLon: null,
     quality: initialAutoQuality.quality,
     qualityOverride: null,
     frameRateCap: 0,
     particlesEnabled: true,
+    neonEmissionScale: 1.0,
+    bloomFactor: 1.0,
+    jerseyColor: '#f4500f',
+    textScale: 'standard',
     minimalMode: false,
     showDiagnostics: false,
     showHoloCards: true,
@@ -264,6 +285,47 @@ function loadPersistedSettings(): PersistedSettings {
         typeof parsed.customGpsRouteClosed === 'boolean'
           ? parsed.customGpsRouteClosed
           : defaults.customGpsRouteClosed,
+      importedGpxName:
+        typeof parsed.importedGpxName === 'string'
+          ? parsed.importedGpxName.slice(0, 80)
+          : defaults.importedGpxName,
+      importedGpxPoints: Array.isArray(parsed.importedGpxPoints)
+        ? parsed.importedGpxPoints
+            .filter(
+              (p): p is NormalizedPoint =>
+                Boolean(p) &&
+                typeof p.x === 'number' &&
+                typeof p.y === 'number' &&
+                Number.isFinite(p.x) &&
+                Number.isFinite(p.y)
+            )
+            .slice(0, 600)
+        : defaults.importedGpxPoints,
+      importedGpxDistanceKm:
+        typeof parsed.importedGpxDistanceKm === 'number' &&
+        Number.isFinite(parsed.importedGpxDistanceKm) &&
+        parsed.importedGpxDistanceKm >= 0 &&
+        parsed.importedGpxDistanceKm <= 1000
+          ? parsed.importedGpxDistanceKm
+          : defaults.importedGpxDistanceKm,
+      importedGpxClosed:
+        typeof parsed.importedGpxClosed === 'boolean'
+          ? parsed.importedGpxClosed
+          : defaults.importedGpxClosed,
+      importedGpxOriginLat:
+        typeof parsed.importedGpxOriginLat === 'number' &&
+        Number.isFinite(parsed.importedGpxOriginLat) &&
+        parsed.importedGpxOriginLat >= -90 &&
+        parsed.importedGpxOriginLat <= 90
+          ? parsed.importedGpxOriginLat
+          : defaults.importedGpxOriginLat,
+      importedGpxOriginLon:
+        typeof parsed.importedGpxOriginLon === 'number' &&
+        Number.isFinite(parsed.importedGpxOriginLon) &&
+        parsed.importedGpxOriginLon >= -180 &&
+        parsed.importedGpxOriginLon <= 180
+          ? parsed.importedGpxOriginLon
+          : defaults.importedGpxOriginLon,
       qualityOverride:
         parsed.qualityOverride === 'low' ||
         parsed.qualityOverride === 'medium' ||
@@ -287,6 +349,22 @@ function loadPersistedSettings(): PersistedSettings {
         typeof parsed.particlesEnabled === 'boolean'
           ? parsed.particlesEnabled
           : defaults.particlesEnabled,
+      neonEmissionScale:
+        typeof parsed.neonEmissionScale === 'number' && Number.isFinite(parsed.neonEmissionScale)
+          ? Math.max(0, Math.min(2, parsed.neonEmissionScale))
+          : defaults.neonEmissionScale,
+      bloomFactor:
+        typeof parsed.bloomFactor === 'number' && Number.isFinite(parsed.bloomFactor)
+          ? Math.max(0, Math.min(2, parsed.bloomFactor))
+          : defaults.bloomFactor,
+      jerseyColor:
+        typeof parsed.jerseyColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.jerseyColor)
+          ? parsed.jerseyColor.toLowerCase()
+          : defaults.jerseyColor,
+      textScale:
+        parsed.textScale === 'standard' || parsed.textScale === 'large'
+          ? parsed.textScale
+          : defaults.textScale,
       minimalMode:
         typeof parsed.minimalMode === 'boolean' ? parsed.minimalMode : defaults.minimalMode,
       showDiagnostics:
@@ -428,12 +506,22 @@ export interface AppState {
   customGpsRouteName: string;
   customGpsRoutePoints: NormalizedPoint[];
   customGpsRouteClosed: boolean;
+  importedGpxName: string;
+  importedGpxPoints: NormalizedPoint[];
+  importedGpxDistanceKm: number;
+  importedGpxClosed: boolean;
+  importedGpxOriginLat: number | null;
+  importedGpxOriginLon: number | null;
   quality: QualityLevel;
   qualityOverride: QualityLevel | null;
   autoDetectedQuality: QualityLevel;
   autoQualityReason: string;
   frameRateCap: FrameRateCap;
   particlesEnabled: boolean;
+  neonEmissionScale: number;
+  bloomFactor: number;
+  jerseyColor: string;
+  textScale: TextScale;
   minimalMode: boolean;
   showDiagnostics: boolean;
   showHoloCards: boolean;
@@ -555,10 +643,22 @@ export interface AppState {
   setGpsRoutePreset: (preset: GpsRoutePresetId) => void;
   setGpsRouteTargetKm: (km: number) => void;
   setCustomGpsRoute: (name: string, points: NormalizedPoint[], closedLoop: boolean) => void;
+  setImportedGpxRoute: (track: {
+    name: string;
+    points: NormalizedPoint[];
+    distanceKm: number;
+    closedLoop: boolean;
+    originLat: number;
+    originLon: number;
+  }) => void;
   setQuality: (quality: QualityLevel) => void;
   setQualityAuto: () => void;
   setFrameRateCap: (cap: FrameRateCap) => void;
   setParticlesEnabled: (enabled: boolean) => void;
+  setNeonEmissionScale: (scale: number) => void;
+  setBloomFactor: (factor: number) => void;
+  setJerseyColor: (hex: string) => void;
+  setTextScale: (scale: TextScale) => void;
   setMinimalMode: (enabled: boolean) => void;
   setShowDiagnostics: (show: boolean) => void;
   setShowHoloCards: (show: boolean) => void;
@@ -701,6 +801,12 @@ function compileActiveRouteFromConfig(cfg: {
   customGpsRouteName: string;
   customGpsRoutePoints: NormalizedPoint[];
   customGpsRouteClosed: boolean;
+  importedGpxName: string;
+  importedGpxPoints: NormalizedPoint[];
+  importedGpxDistanceKm: number;
+  importedGpxClosed: boolean;
+  importedGpxOriginLat: number | null;
+  importedGpxOriginLon: number | null;
   rideMode: RideMode;
   workoutDurationSec: number;
 }): CompiledGpsRoute | null {
@@ -714,6 +820,12 @@ function compileActiveRouteFromConfig(cfg: {
     customName: cfg.customGpsRouteName,
     customPoints: cfg.customGpsRoutePoints,
     customClosedLoop: cfg.customGpsRouteClosed,
+    customGpxName: cfg.importedGpxName,
+    customGpxPoints: cfg.importedGpxPoints,
+    customGpxDistanceKm: cfg.importedGpxDistanceKm,
+    customGpxClosedLoop: cfg.importedGpxClosed,
+    customGpxOriginLat: cfg.importedGpxOriginLat,
+    customGpxOriginLon: cfg.importedGpxOriginLon,
   });
 }
 
@@ -723,6 +835,12 @@ const initialActiveGpsRoute = compileActiveRouteFromConfig({
   customGpsRouteName: initialSettings.customGpsRouteName,
   customGpsRoutePoints: initialSettings.customGpsRoutePoints,
   customGpsRouteClosed: initialSettings.customGpsRouteClosed,
+  importedGpxName: initialSettings.importedGpxName,
+  importedGpxPoints: initialSettings.importedGpxPoints,
+  importedGpxDistanceKm: initialSettings.importedGpxDistanceKm,
+  importedGpxClosed: initialSettings.importedGpxClosed,
+  importedGpxOriginLat: initialSettings.importedGpxOriginLat,
+  importedGpxOriginLon: initialSettings.importedGpxOriginLon,
   rideMode: 'workout',
   workoutDurationSec: initialWorkout.totalDuration,
 });
@@ -1096,10 +1214,20 @@ function persistFromStore(): void {
     customGpsRouteName: s.customGpsRouteName,
     customGpsRoutePoints: s.customGpsRoutePoints,
     customGpsRouteClosed: s.customGpsRouteClosed,
+    importedGpxName: s.importedGpxName,
+    importedGpxPoints: s.importedGpxPoints,
+    importedGpxDistanceKm: s.importedGpxDistanceKm,
+    importedGpxClosed: s.importedGpxClosed,
+    importedGpxOriginLat: s.importedGpxOriginLat,
+    importedGpxOriginLon: s.importedGpxOriginLon,
     quality: s.quality,
     qualityOverride: s.qualityOverride,
     frameRateCap: s.frameRateCap,
     particlesEnabled: s.particlesEnabled,
+    neonEmissionScale: s.neonEmissionScale,
+    bloomFactor: s.bloomFactor,
+    jerseyColor: s.jerseyColor,
+    textScale: s.textScale,
     minimalMode: s.minimalMode,
     showDiagnostics: s.showDiagnostics,
     showHoloCards: s.showHoloCards,
@@ -1136,12 +1264,22 @@ export const useAppStore = create<AppState>((set, get) => ({
   customGpsRouteName: initialSettings.customGpsRouteName,
   customGpsRoutePoints: initialSettings.customGpsRoutePoints,
   customGpsRouteClosed: initialSettings.customGpsRouteClosed,
+  importedGpxName: initialSettings.importedGpxName,
+  importedGpxPoints: initialSettings.importedGpxPoints,
+  importedGpxDistanceKm: initialSettings.importedGpxDistanceKm,
+  importedGpxClosed: initialSettings.importedGpxClosed,
+  importedGpxOriginLat: initialSettings.importedGpxOriginLat,
+  importedGpxOriginLon: initialSettings.importedGpxOriginLon,
   quality: initialSettings.quality,
   qualityOverride: initialSettings.qualityOverride,
   autoDetectedQuality: initialAutoQuality.quality,
   autoQualityReason: initialAutoQuality.reason,
   frameRateCap: initialSettings.frameRateCap,
   particlesEnabled: initialSettings.particlesEnabled,
+  neonEmissionScale: initialSettings.neonEmissionScale,
+  bloomFactor: initialSettings.bloomFactor,
+  jerseyColor: initialSettings.jerseyColor,
+  textScale: initialSettings.textScale,
   minimalMode: initialSettings.minimalMode,
   showDiagnostics: initialSettings.showDiagnostics,
   showHoloCards: initialSettings.showHoloCards,
@@ -1329,6 +1467,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       customGpsRouteName: state.customGpsRouteName,
       customGpsRoutePoints: state.customGpsRoutePoints,
       customGpsRouteClosed: state.customGpsRouteClosed,
+      importedGpxName: state.importedGpxName,
+      importedGpxPoints: state.importedGpxPoints,
+      importedGpxDistanceKm: state.importedGpxDistanceKm,
+      importedGpxClosed: state.importedGpxClosed,
+      importedGpxOriginLat: state.importedGpxOriginLat,
+      importedGpxOriginLon: state.importedGpxOriginLon,
       rideMode: 'workout',
       workoutDurationSec: found.totalDuration,
     });
@@ -1493,6 +1637,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       customGpsRouteName: state.customGpsRouteName,
       customGpsRoutePoints: state.customGpsRoutePoints,
       customGpsRouteClosed: state.customGpsRouteClosed,
+      importedGpxName: state.importedGpxName,
+      importedGpxPoints: state.importedGpxPoints,
+      importedGpxDistanceKm: state.importedGpxDistanceKm,
+      importedGpxClosed: state.importedGpxClosed,
+      importedGpxOriginLat: state.importedGpxOriginLat,
+      importedGpxOriginLon: state.importedGpxOriginLon,
       rideMode: 'freeride',
       workoutDurationSec: 0,
     });
@@ -2003,6 +2153,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       customGpsRouteName: state.customGpsRouteName,
       customGpsRoutePoints: state.customGpsRoutePoints,
       customGpsRouteClosed: state.customGpsRouteClosed,
+      importedGpxName: state.importedGpxName,
+      importedGpxPoints: state.importedGpxPoints,
+      importedGpxDistanceKm: state.importedGpxDistanceKm,
+      importedGpxClosed: state.importedGpxClosed,
+      importedGpxOriginLat: state.importedGpxOriginLat,
+      importedGpxOriginLon: state.importedGpxOriginLon,
       rideMode: state.rideMode,
       workoutDurationSec: state.activeWorkout.totalDuration,
     });
@@ -2020,6 +2176,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       customGpsRouteName: state.customGpsRouteName,
       customGpsRoutePoints: state.customGpsRoutePoints,
       customGpsRouteClosed: state.customGpsRouteClosed,
+      importedGpxName: state.importedGpxName,
+      importedGpxPoints: state.importedGpxPoints,
+      importedGpxDistanceKm: state.importedGpxDistanceKm,
+      importedGpxClosed: state.importedGpxClosed,
+      importedGpxOriginLat: state.importedGpxOriginLat,
+      importedGpxOriginLon: state.importedGpxOriginLon,
       rideMode: state.rideMode,
       workoutDurationSec: state.activeWorkout.totalDuration,
     });
@@ -2038,6 +2200,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       customGpsRouteName: cleanName,
       customGpsRoutePoints: cleanPoints,
       customGpsRouteClosed: closedLoop,
+      importedGpxName: state.importedGpxName,
+      importedGpxPoints: state.importedGpxPoints,
+      importedGpxDistanceKm: state.importedGpxDistanceKm,
+      importedGpxClosed: state.importedGpxClosed,
+      importedGpxOriginLat: state.importedGpxOriginLat,
+      importedGpxOriginLon: state.importedGpxOriginLon,
       rideMode: state.rideMode,
       workoutDurationSec: state.activeWorkout.totalDuration,
     });
@@ -2047,6 +2215,40 @@ export const useAppStore = create<AppState>((set, get) => ({
       customGpsRouteName: cleanName,
       customGpsRoutePoints: cleanPoints,
       customGpsRouteClosed: closedLoop,
+      activeGpsRoute,
+    });
+    persistFromStore();
+  },
+
+  setImportedGpxRoute: (track) => {
+    const state = get();
+    const cleanName = (track.name || 'Imported GPX / TCX Route').trim().slice(0, 80);
+    const cleanPoints = track.points.slice(0, 600);
+    const cleanDistanceKm = Math.max(0.5, Math.min(1000, track.distanceKm));
+    const activeGpsRoute = compileActiveRouteFromConfig({
+      gpsRoutePreset: 'custom-gpx',
+      gpsRouteTargetKm: state.gpsRouteTargetKm,
+      customGpsRouteName: state.customGpsRouteName,
+      customGpsRoutePoints: state.customGpsRoutePoints,
+      customGpsRouteClosed: state.customGpsRouteClosed,
+      importedGpxName: cleanName,
+      importedGpxPoints: cleanPoints,
+      importedGpxDistanceKm: cleanDistanceKm,
+      importedGpxClosed: track.closedLoop,
+      importedGpxOriginLat: track.originLat,
+      importedGpxOriginLon: track.originLon,
+      rideMode: state.rideMode,
+      workoutDurationSec: state.activeWorkout.totalDuration,
+    });
+    rideRecorder.setGpsRoute(activeGpsRoute);
+    set({
+      gpsRoutePreset: 'custom-gpx',
+      importedGpxName: cleanName,
+      importedGpxPoints: cleanPoints,
+      importedGpxDistanceKm: cleanDistanceKm,
+      importedGpxClosed: track.closedLoop,
+      importedGpxOriginLat: track.originLat,
+      importedGpxOriginLon: track.originLon,
       activeGpsRoute,
     });
     persistFromStore();
@@ -2072,6 +2274,31 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setParticlesEnabled: (particlesEnabled) => {
     set({ particlesEnabled });
+    persistFromStore();
+  },
+
+  setNeonEmissionScale: (scale) => {
+    const clamped = Number.isFinite(scale) ? Math.max(0, Math.min(2, Math.round(scale * 20) / 20)) : 1.0;
+    set({ neonEmissionScale: clamped });
+    persistFromStore();
+  },
+
+  setBloomFactor: (factor) => {
+    const clamped = Number.isFinite(factor) ? Math.max(0, Math.min(2, Math.round(factor * 20) / 20)) : 1.0;
+    set({ bloomFactor: clamped });
+    persistFromStore();
+  },
+
+  setJerseyColor: (hex) => {
+    const clean = typeof hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(hex.trim())
+      ? hex.trim().toLowerCase()
+      : '#f4500f';
+    set({ jerseyColor: clean });
+    persistFromStore();
+  },
+
+  setTextScale: (textScale) => {
+    set({ textScale });
     persistFromStore();
   },
 
@@ -2346,6 +2573,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       customGpsRouteName: state.customGpsRouteName,
       customGpsRoutePoints: state.customGpsRoutePoints,
       customGpsRouteClosed: state.customGpsRouteClosed,
+      importedGpxName: state.importedGpxName,
+      importedGpxPoints: state.importedGpxPoints,
+      importedGpxDistanceKm: state.importedGpxDistanceKm,
+      importedGpxClosed: state.importedGpxClosed,
+      importedGpxOriginLat: state.importedGpxOriginLat,
+      importedGpxOriginLon: state.importedGpxOriginLon,
       rideMode: meta.rideMode,
       workoutDurationSec: isFreeRide ? 0 : matchedWorkout.totalDuration,
     });

@@ -29,6 +29,7 @@ import {
   getGpsRoutePresetsByCategory,
   getGpsRoutePreviewPoints,
 } from '../recording/gpsRoutes';
+import { parseGpsTrackXml } from '../recording/gpsTrackParser';
 import { traceImageFileToNormalizedPath } from '../recording/lineArtTracer';
 import {
   formatActiveWeatherSummary,
@@ -116,8 +117,21 @@ const MUSIC_TEST_ZONES: Array<{ zone: MusicZone; label: string; desc: string }> 
   { zone: 5, label: 'Z5', desc: 'Adds 16th bass, snare rolls, bright supersaw lead, high arp & saturation' },
 ];
 
+const JERSEY_COLOR_PRESETS: Array<{ hex: string; label: string }> = [
+  { hex: '#f4500f', label: 'Orange' },
+  { hex: '#00b8e6', label: 'Cyan' },
+  { hex: '#e62a8a', label: 'Magenta' },
+  { hex: '#96d614', label: 'Volt' },
+  { hex: '#2563eb', label: 'Cobalt' },
+  { hex: '#dc2626', label: 'Crimson' },
+  { hex: '#475569', label: 'Slate' },
+  { hex: '#cfd2ce', label: 'White' },
+];
+
 export function SettingsModal() {
+  const activeModal = useAppStore((s) => s.activeModal);
   const setActiveModal = useAppStore((s) => s.setActiveModal);
+  const activeTab: 'settings' | 'routes' = activeModal === 'routes' ? 'routes' : 'settings';
   const ftp = useAppStore((s) => s.ftp);
   const setFtp = useAppStore((s) => s.setFtp);
   const sceneryTheme = useAppStore((s) => s.sceneryTheme);
@@ -136,6 +150,10 @@ export function SettingsModal() {
   const customGpsRouteName = useAppStore((s) => s.customGpsRouteName);
   const customGpsRoutePoints = useAppStore((s) => s.customGpsRoutePoints);
   const setCustomGpsRoute = useAppStore((s) => s.setCustomGpsRoute);
+  const importedGpxName = useAppStore((s) => s.importedGpxName);
+  const importedGpxPoints = useAppStore((s) => s.importedGpxPoints);
+  const importedGpxDistanceKm = useAppStore((s) => s.importedGpxDistanceKm);
+  const setImportedGpxRoute = useAppStore((s) => s.setImportedGpxRoute);
   const activeGpsRoute = useAppStore((s) => s.activeGpsRoute);
   const quality = useAppStore((s) => s.quality);
   const qualityOverride = useAppStore((s) => s.qualityOverride);
@@ -147,6 +165,14 @@ export function SettingsModal() {
   const setFrameRateCap = useAppStore((s) => s.setFrameRateCap);
   const particlesEnabled = useAppStore((s) => s.particlesEnabled);
   const setParticlesEnabled = useAppStore((s) => s.setParticlesEnabled);
+  const neonEmissionScale = useAppStore((s) => s.neonEmissionScale);
+  const setNeonEmissionScale = useAppStore((s) => s.setNeonEmissionScale);
+  const bloomFactor = useAppStore((s) => s.bloomFactor);
+  const setBloomFactor = useAppStore((s) => s.setBloomFactor);
+  const jerseyColor = useAppStore((s) => s.jerseyColor);
+  const setJerseyColor = useAppStore((s) => s.setJerseyColor);
+  const textScale = useAppStore((s) => s.textScale);
+  const setTextScale = useAppStore((s) => s.setTextScale);
   const minimalMode = useAppStore((s) => s.minimalMode);
   const setMinimalMode = useAppStore((s) => s.setMinimalMode);
   const showDiagnostics = useAppStore((s) => s.showDiagnostics);
@@ -175,6 +201,7 @@ export function SettingsModal() {
   const setMusicTestZone = useAppStore((s) => s.setMusicTestZone);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const gpxFileInputRef = useRef<HTMLInputElement>(null);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [activeRouteCategory, setActiveRouteCategory] = useState<GpsRouteCategory>(() =>
@@ -203,6 +230,37 @@ export function SettingsModal() {
     }
   };
 
+  const handleGpsTrackUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadError(null);
+    setUploadStatus('Parsing GPS route track...');
+    try {
+      const xml = await file.text();
+      const parsed = parseGpsTrackXml(xml, file.name);
+      setImportedGpxRoute({
+        name: parsed.name,
+        points: parsed.points,
+        distanceKm: parsed.distanceKm,
+        closedLoop: parsed.closedLoop,
+        originLat: parsed.originLat,
+        originLon: parsed.originLon,
+      });
+      setActiveRouteCategory('real-world');
+      const loopLabel = parsed.closedLoop ? 'Closed Loop' : 'Out & Back';
+      const elevLabel = parsed.elevationGainM > 0 ? ` · +${parsed.elevationGainM} m` : '';
+      setUploadStatus(
+        `Imported ${parsed.format.toUpperCase()} "${parsed.name}" (${parsed.distanceKm.toFixed(2)} km · ${loopLabel}${elevLabel} · ${parsed.points.length} simplified waypoints from ${parsed.rawPointCount} GPS points)`
+      );
+    } catch (err) {
+      setUploadStatus(null);
+      setUploadError(
+        err instanceof Error ? err.message : 'Could not parse route file. Please select a valid .gpx or .tcx file.'
+      );
+    }
+  };
+
   const handleSelectCategory = (category: GpsRouteCategory) => {
     setActiveRouteCategory(category);
     if (getGpsRouteCategory(gpsRoutePreset) !== category) {
@@ -214,7 +272,11 @@ export function SettingsModal() {
   };
 
   const categoryPresets = getGpsRoutePresetsByCategory(activeRouteCategory);
-  const previewPoints = getGpsRoutePreviewPoints(gpsRoutePreset, customGpsRoutePoints);
+  const previewPoints = getGpsRoutePreviewPoints(
+    gpsRoutePreset,
+    customGpsRoutePoints,
+    importedGpxPoints
+  );
   const activeWeatherSummary = formatActiveWeatherSummary(weatherMode, weatherOverlays);
 
   const isAudioAudible = audioEnabled && !audioMuted && audioMasterVolume > 0;
@@ -232,20 +294,66 @@ export function SettingsModal() {
     >
       <div className="neon-frame-hud rounded-xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-cyan-500/30 shrink-0">
-          <div className="flex items-center gap-2.5">
-            <Sliders className="w-5 h-5 text-cyan-300" />
-            <h2 id="settings-modal-title" className="font-display text-lg font-bold text-white uppercase tracking-wider">
-              Settings
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-cyan-500/30 shrink-0 gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {activeTab === 'routes' ? (
+              <Route className="w-5 h-5 text-pink-300 shrink-0" />
+            ) : (
+              <Sliders className="w-5 h-5 text-cyan-300 shrink-0" />
+            )}
+            <h2 id="settings-modal-title" className="font-display text-lg font-bold text-white uppercase tracking-wider truncate">
+              {activeTab === 'routes' ? 'Routes' : 'Settings'}
             </h2>
           </div>
+
+          {/* Modal Tabs: Settings | Routes */}
+          <div
+            role="tablist"
+            aria-label="Settings sections"
+            className="flex items-center gap-1 rounded-lg bg-[#070516] border border-cyan-500/30 p-1"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'settings'}
+              onClick={() => setActiveModal('settings')}
+              data-testid="settings-tab-general"
+              className={`min-h-[36px] px-3.5 rounded-md font-display text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-colors ${
+                activeTab === 'settings'
+                  ? 'bg-cyan-500/25 border border-cyan-400 text-white shadow-[0_0_12px_rgba(0,240,255,0.22)]'
+                  : 'border border-transparent text-slate-300 hover:text-white hover:bg-cyan-500/10'
+              }`}
+            >
+              <Sliders className="w-3.5 h-3.5" />
+              Settings
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'routes'}
+              onClick={() => {
+                setMusicTestZone(null);
+                setActiveModal('routes');
+              }}
+              data-testid="settings-tab-routes"
+              className={`min-h-[36px] px-3.5 rounded-md font-display text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-colors ${
+                activeTab === 'routes'
+                  ? 'bg-pink-500/25 border border-pink-400 text-white shadow-[0_0_12px_rgba(255,42,157,0.25)]'
+                  : 'border border-transparent text-slate-300 hover:text-white hover:bg-pink-500/10'
+              }`}
+            >
+              <Route className="w-3.5 h-3.5" />
+              Routes
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => {
               setMusicTestZone(null);
               setActiveModal(null);
             }}
-            className="w-12 h-12 rounded-md border border-cyan-500/40 text-slate-200 hover:bg-cyan-500/20 flex items-center justify-center"
+            className="w-11 h-11 rounded-md border border-cyan-500/40 text-slate-200 hover:bg-cyan-500/20 flex items-center justify-center shrink-0"
             aria-label="Close settings dialog"
           >
             <X className="w-5 h-5" />
@@ -254,6 +362,8 @@ export function SettingsModal() {
 
         {/* Body */}
         <div className="synth-scroll flex-1 overflow-y-auto p-5 space-y-6">
+          {activeTab === 'settings' && (
+            <>
           {/* Rider FTP */}
           <section className="space-y-2">
             <label htmlFor="settings-ftp-input" className="font-display text-xs font-bold tracking-[0.16em] text-cyan-300 uppercase flex items-center gap-2">
@@ -665,15 +775,35 @@ export function SettingsModal() {
               </p>
             </div>
           </section>
+            </>
+          )}
 
-          {/* GPS Art Line-Drawing Route & In-Game Corners */}
+          {/* Dedicated Routes Tab: GPS Art Line-Drawing Route, GPX/TCX & In-Game Corners */}
+          {activeTab === 'routes' && (
           <section className="space-y-3" data-testid="settings-gps-route-section">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-display text-xs font-bold tracking-[0.16em] text-cyan-300 uppercase flex items-center gap-2">
                 <Route className="w-4 h-4" />
                 GPS Art Route &amp; In-Game Corners
               </h3>
-              <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={gpxFileInputRef}
+                  type="file"
+                  accept=".gpx,.tcx,application/gpx+xml,application/xml,text/xml"
+                  onChange={handleGpsTrackUpload}
+                  className="hidden"
+                  data-testid="gps-track-file-input"
+                />
+                <button
+                  type="button"
+                  onClick={() => gpxFileInputRef.current?.click()}
+                  data-testid="btn-upload-gpx-tcx"
+                  className="min-h-[38px] px-3 rounded-md bg-pink-500/20 border border-pink-400/75 text-pink-100 hover:bg-pink-500/30 font-display text-xs font-bold flex items-center gap-1.5 transition-colors"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Import .GPX / .TCX
+                </button>
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -739,22 +869,40 @@ export function SettingsModal() {
                   ? 'max-h-[264px] overflow-y-auto synth-scroll pr-1 grid grid-cols-2 sm:grid-cols-3 gap-2'
                   : activeRouteCategory === 'f1-tracks'
                     ? 'grid grid-cols-1 sm:grid-cols-3 gap-2'
-                    : 'grid grid-cols-1 gap-2'
+                    : 'grid grid-cols-1 sm:grid-cols-2 gap-2'
               }
               data-testid={`gps-route-list-${activeRouteCategory}`}
             >
               {categoryPresets.map((preset) => {
                 const active = gpsRoutePreset === preset.id;
-                const isCustomEmpty =
+                const isCustomDrawingEmpty =
                   preset.id === 'custom-drawing' && customGpsRoutePoints.length < 2;
-                const thumbPoints = getGpsRoutePreviewPoints(preset.id, customGpsRoutePoints);
+                const isCustomGpxEmpty =
+                  preset.id === 'custom-gpx' && importedGpxPoints.length < 2;
+                const thumbPoints = getGpsRoutePreviewPoints(
+                  preset.id,
+                  customGpsRoutePoints,
+                  importedGpxPoints
+                );
+                const displayName =
+                  preset.id === 'custom-drawing' && customGpsRouteName
+                    ? customGpsRouteName
+                    : preset.id === 'custom-gpx' && importedGpxName
+                      ? importedGpxName
+                      : preset.name;
+                const badgeKm =
+                  preset.id === 'custom-gpx' && importedGpxPoints.length >= 2 && importedGpxDistanceKm > 0
+                    ? importedGpxDistanceKm
+                    : preset.defaultLapKm;
                 return (
                   <button
                     key={preset.id}
                     type="button"
                     onClick={() => {
-                      if (isCustomEmpty) {
+                      if (isCustomDrawingEmpty) {
                         fileInputRef.current?.click();
+                      } else if (isCustomGpxEmpty) {
+                        gpxFileInputRef.current?.click();
                       } else {
                         setGpsRoutePreset(preset.id as GpsRoutePresetId);
                       }
@@ -772,25 +920,25 @@ export function SettingsModal() {
                           points={thumbPoints}
                           height={42}
                           strokeColor={active ? '#00f0ff' : '#7dd3fc'}
-                          label={`${preset.name} preview`}
+                          label={`${displayName} preview`}
                         />
                       </div>
                     )}
                     <div>
                       <div className="flex items-center justify-between gap-1">
                         <span className="font-display text-xs font-bold leading-tight truncate">
-                          {preset.id === 'custom-drawing' && customGpsRouteName
-                            ? customGpsRouteName
-                            : preset.name}
+                          {displayName}
                         </span>
-                        {preset.defaultLapKm && (
+                        {badgeKm ? (
                           <span className="text-[10px] font-display tabular-nums text-cyan-300 shrink-0">
-                            {preset.defaultLapKm.toFixed(2)} km
+                            {badgeKm.toFixed(2)} km
                           </span>
-                        )}
+                        ) : null}
                       </div>
                       <p className="text-[10px] text-slate-300/80 mt-0.5 leading-tight line-clamp-2">
-                        {preset.subtitle}
+                        {preset.id === 'custom-gpx' && importedGpxPoints.length >= 2
+                          ? 'Imported real-world GPS track · authentic distance, corners & .FIT coordinates'
+                          : preset.subtitle}
                       </p>
                     </div>
                   </button>
@@ -837,6 +985,16 @@ export function SettingsModal() {
                     {(activeGpsRoute.totalLengthM / 1000).toFixed(2)} km Official Lap · Repeating Circuit · 30° Banked Hairpins
                   </span>
                 </div>
+              ) : gpsRoutePreset === 'custom-gpx' && activeGpsRoute ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs" data-testid="settings-gpx-summary">
+                  <span className="font-semibold text-white">
+                    {activeGpsRoute.name}
+                  </span>
+                  <span className="font-display text-[11px] font-bold text-pink-300 tabular-nums">
+                    {(activeGpsRoute.totalLengthM / 1000).toFixed(2)} km ·{' '}
+                    {activeGpsRoute.closedLoop ? 'Closed Loop' : 'Out & Back'} · Authentic GPS Coordinates
+                  </span>
+                </div>
               ) : null}
 
               {previewPoints ? (
@@ -846,7 +1004,7 @@ export function SettingsModal() {
                 >
                   <GpsRoutePreviewSvg
                     points={previewPoints}
-                    height={104}
+                    height={144}
                     label="1:1 GPS Art route preview"
                   />
                 </div>
@@ -871,7 +1029,10 @@ export function SettingsModal() {
               </p>
             </div>
           </section>
+          )}
 
+          {activeTab === 'settings' && (
+            <>
           {/* Graphics Quality, Frame Rate Limit & Particle Effects */}
           <section className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -954,6 +1115,85 @@ export function SettingsModal() {
               </div>
             </div>
 
+            {/* Neon World Emission Intensity & Bloom Factor sliders */}
+            <div
+              className="rounded-lg bg-[#0a0820] border border-cyan-500/30 p-3.5 space-y-3.5"
+              data-testid="settings-neon-bloom-section"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-sm font-bold text-white">Neon Glow &amp; Bloom</div>
+                  <div className="text-xs text-slate-400">
+                    Tune world neon emission intensity and post-processing bloom strength
+                  </div>
+                </div>
+                {(Math.abs(neonEmissionScale - 1) > 0.001 || Math.abs(bloomFactor - 1) > 0.001) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNeonEmissionScale(1.0);
+                      setBloomFactor(1.0);
+                    }}
+                    className="min-h-[30px] px-2.5 rounded-md border border-cyan-400/55 bg-[#070516] text-[11px] font-bold text-cyan-200 hover:bg-cyan-500/20"
+                  >
+                    Reset 100%
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <label htmlFor="slider-neon-emission" className="font-semibold text-white">
+                    Neon Emission Intensity
+                  </label>
+                  <span
+                    className="font-bold tabular-nums text-cyan-300"
+                    data-testid="readout-neon-emission"
+                  >
+                    {Math.round(neonEmissionScale * 100)}%
+                  </span>
+                </div>
+                <input
+                  id="slider-neon-emission"
+                  type="range"
+                  min={0}
+                  max={200}
+                  step={5}
+                  value={Math.round(neonEmissionScale * 100)}
+                  onChange={(e) => setNeonEmissionScale(Number(e.target.value) / 100)}
+                  aria-label="Neon world emission intensity"
+                  data-testid="slider-neon-emission"
+                  className="w-full h-2.5 rounded-lg bg-[#161238] accent-cyan-400 cursor-pointer"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <label htmlFor="slider-bloom-factor" className="font-semibold text-slate-200">
+                    Bloom Factor
+                  </label>
+                  <span
+                    className="font-bold tabular-nums text-pink-300"
+                    data-testid="readout-bloom-factor"
+                  >
+                    {Math.round(bloomFactor * 100)}%
+                  </span>
+                </div>
+                <input
+                  id="slider-bloom-factor"
+                  type="range"
+                  min={0}
+                  max={200}
+                  step={5}
+                  value={Math.round(bloomFactor * 100)}
+                  onChange={(e) => setBloomFactor(Number(e.target.value) / 100)}
+                  aria-label="Bloom factor"
+                  data-testid="slider-bloom-factor"
+                  className="w-full h-2.5 rounded-lg bg-[#161238] accent-pink-400 cursor-pointer"
+                />
+              </div>
+            </div>
+
             {/* Speed Lines & Particle Effects toggle directly below Graphics options */}
             <div className="flex items-center justify-between p-3.5 rounded-lg bg-[#0a0820] border border-cyan-500/25">
               <div>
@@ -981,6 +1221,117 @@ export function SettingsModal() {
 
           {/* Ride & Display Toggles */}
           <section className="space-y-2">
+            <div className="rounded-lg bg-[#0a0820] border border-cyan-400/45 p-3.5 space-y-2.5" data-testid="settings-text-size">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-sm font-bold text-white">Display Text Size</div>
+                  <div className="text-xs text-slate-300">
+                    Larger, cleaner text across Session Stats, Workout Steps, and the Top Bar
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5" role="group" aria-label="Display text size">
+                  <button
+                    type="button"
+                    aria-pressed={textScale === 'standard'}
+                    onClick={() => setTextScale('standard')}
+                    data-testid="text-scale-standard"
+                    className={`min-h-[44px] min-w-[92px] px-3 rounded-md text-xs font-bold border transition-colors ${
+                      textScale === 'standard'
+                        ? 'bg-cyan-500/25 border-cyan-300 text-white'
+                        : 'bg-[#070516] border-slate-700 text-slate-300 hover:border-cyan-400/60'
+                    }`}
+                  >
+                    Standard
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={textScale === 'large'}
+                    onClick={() => setTextScale('large')}
+                    data-testid="text-scale-large"
+                    className={`min-h-[44px] min-w-[92px] px-3 rounded-md text-xs font-bold border transition-colors ${
+                      textScale === 'large'
+                        ? 'bg-pink-500/25 border-pink-300 text-white'
+                        : 'bg-[#070516] border-slate-700 text-slate-300 hover:border-pink-400/60'
+                    }`}
+                  >
+                    Large
+                  </button>
+                </div>
+              </div>
+              <p className="text-xs text-cyan-200/90">
+                {textScale === 'large'
+                  ? 'Large mode active — boosted for TVs and sitting further back from your screen.'
+                  : 'Standard mode active — upgraded larger default tuned for crisp desktop viewing.'}
+              </p>
+            </div>
+
+            {/* Cyclist Jersey Color picker */}
+            <div
+              className="rounded-lg bg-[#0a0820] border border-cyan-500/30 p-3.5 space-y-2.5"
+              data-testid="settings-jersey-color"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-sm font-bold text-white">Jersey Color</div>
+                  <div className="text-xs text-slate-400">
+                    Customize the rider jersey, sleeves, helmet stripe, and sock cuff accents
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <label
+                    htmlFor="jersey-color-picker"
+                    className="flex items-center gap-2 px-2.5 min-h-[36px] rounded-md bg-[#070516] border border-slate-600 hover:border-cyan-400/60 cursor-pointer text-xs font-bold text-slate-200 tabular-nums uppercase"
+                  >
+                    <input
+                      id="jersey-color-picker"
+                      type="color"
+                      value={jerseyColor}
+                      onChange={(e) => setJerseyColor(e.target.value)}
+                      aria-label="Custom jersey color"
+                      data-testid="input-jersey-color"
+                      className="w-6 h-6 rounded border-0 bg-transparent cursor-pointer p-0"
+                    />
+                    {jerseyColor}
+                  </label>
+                  {jerseyColor !== '#f4500f' && (
+                    <button
+                      type="button"
+                      onClick={() => setJerseyColor('#f4500f')}
+                      className="min-h-[36px] px-2.5 rounded-md border border-slate-600 bg-[#070516] text-xs font-bold text-slate-200 hover:border-cyan-400/60"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Jersey color presets">
+                {JERSEY_COLOR_PRESETS.map((preset) => {
+                  const active = jerseyColor.toLowerCase() === preset.hex.toLowerCase();
+                  return (
+                    <button
+                      key={preset.hex}
+                      type="button"
+                      onClick={() => setJerseyColor(preset.hex)}
+                      aria-pressed={active}
+                      aria-label={`${preset.label} jersey`}
+                      data-testid={`jersey-swatch-${preset.label.toLowerCase()}`}
+                      className={`min-h-[36px] px-2.5 rounded-md border text-xs font-bold flex items-center gap-2 transition-colors ${
+                        active
+                          ? 'bg-cyan-500/20 border-cyan-300 text-white'
+                          : 'bg-[#070516] border-slate-700 text-slate-300 hover:border-cyan-400/50'
+                      }`}
+                    >
+                      <span
+                        className="w-3.5 h-3.5 rounded-full border border-white/30 shrink-0"
+                        style={{ backgroundColor: preset.hex }}
+                      />
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="flex items-center justify-between p-3.5 rounded-lg bg-[#0a0820] border border-emerald-400/35">
               <div>
                 <div className="text-sm font-bold text-white">Cadence Matching (3D Cyclist RPM)</div>
@@ -1153,6 +1504,8 @@ export function SettingsModal() {
               <div><strong className="text-cyan-300">F</strong> · Fullscreen</div>
             </div>
           </section>
+            </>
+          )}
         </div>
       </div>
     </div>
