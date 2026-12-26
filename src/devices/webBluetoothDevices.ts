@@ -5,6 +5,8 @@ import {
   BLE_WRITE_TIMEOUT_MS,
   CoalescingErgQueue,
   CONTROL_NOT_PERMITTED_MESSAGE,
+  encodeFtmsSimulationParameters,
+  encodeFtmsTargetResistance,
   FTMS_OP_REQUEST_CONTROL,
   FTMS_OP_SET_TARGET_POWER,
   FTMS_OP_START_RESUME,
@@ -30,6 +32,9 @@ import {
   HeartRateDevice,
   HeartRateStatusSnapshot,
   HeartRateTelemetry,
+  PowerMeterDevice,
+  PowerMeterStatusSnapshot,
+  PowerMeterTelemetry,
   TrainerDevice,
   TrainerStatusSnapshot,
   TrainerTelemetry,
@@ -1025,6 +1030,43 @@ export class WebBluetoothTrainerDevice implements TrainerDevice {
     }
   }
 
+  async setTargetResistance(resistancePct: number): Promise<void> {
+    const char = this.controlPointChar;
+    if (!char) return;
+    const clamped = Math.max(0, Math.min(100, Math.round(resistancePct)));
+    const bytes = encodeFtmsTargetResistance(clamped);
+
+    try {
+      await this.ergQueue.enqueueTargetCommand(`setTargetResistance(${clamped}%)`, () =>
+        writeCharacteristic(char, bytes)
+      );
+    } catch (err) {
+      this.emitStatus({
+        ergControlWarning:
+          err instanceof Error ? err.message : 'FTMS target resistance write failed.',
+      });
+    }
+  }
+
+  async setSimulationParameters(gradePct: number): Promise<void> {
+    const char = this.controlPointChar;
+    if (!char) return;
+    const clamped = Math.max(-40, Math.min(40, Number.isFinite(gradePct) ? gradePct : 0));
+    const bytes = encodeFtmsSimulationParameters(clamped);
+
+    try {
+      await this.ergQueue.enqueueTargetCommand(
+        `setSimulationParameters(${clamped.toFixed(1)}%)`,
+        () => writeCharacteristic(char, bytes)
+      );
+    } catch (err) {
+      this.emitStatus({
+        ergControlWarning:
+          err instanceof Error ? err.message : 'FTMS grade simulation write failed.',
+      });
+    }
+  }
+
   onTelemetry(listener: (data: TrainerTelemetry) => void): () => void {
     this.telemetryListeners.add(listener);
     return () => this.telemetryListeners.delete(listener);
@@ -1336,6 +1378,276 @@ export class WebBluetoothHeartRateDevice implements HeartRateDevice {
   }
 
   private emitStatus(patch: Partial<HeartRateStatusSnapshot>): void {
+    this.status = { ...this.status, ...patch };
+    const snap = this.getStatus();
+    for (const listener of this.statusListeners) {
+      listener(snap);
+    }
+  }
+}
+
+/**
+ * Dedicated Web Bluetooth External Power Meter (BLE Cycling Power 0x1818 / 0x2A63).
+ * Enables dual-power-meter setups and closed-loop PowerMatch against a smart trainer.
+ */
+export class WebBluetoothPowerMeterDevice implements PowerMeterDevice {
+  readonly isSimulated = false;
+
+  private status: PowerMeterStatusSnapshot = {
+    status: 'disconnected',
+    deviceId: null,
+    deviceName: null,
+    signalStrength: 0,
+    isSimulated: false,
+    errorMessage: null,
+  };
+
+  private device: BleDeviceLike | null = null;
+  private powerChar: BleCharacteristicLike | null = null;
+  private crankState: CrankRevState = createCrankRevState();
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempt = 0;
+  private userInitiatedDisconnect = false;
+
+  private telemetryListeners = new Set<(data: PowerMeterTelemetry) => void>();
+  private statusListeners = new Set<(status: PowerMeterStatusSnapshot) => void>();
+
+  private handleDisconnected = () => {
+    this.cleanupCharacteristics();
+
+    if (this.userInitiatedDisconnect || !this.device) {
+      this.cleanupDevice();
+      this.emitStatus({ status: 'disconnected', signalStrength: 0 });
+      return;
+    }
+
+    this.reconnectAttempt = 0;
+    this.emitStatus({
+      status: 'reconnecting',
+      signalStrength: 0,
+      errorMessage: 'Power meter disconnected. Reconnecting…',
+    });
+    this.scheduleReconnect();
+  };
+
+  private handlePowerValue = (event: Event) => {
+    const target = event.target as unknown as BleCharacteristicLike | null;
+    const value = target?.value;
+    if (!value) return;
+    const parsed = parseCyclingPowerMeasurement(value, this.crankState);
+    this.crankState = parsed.cadence.nextState;
+    if (parsed.instantPowerW === null) return;
+
+    const payload: PowerMeterTelemetry = {
+      instantPower: parsed.instantPowerW,
+      cadenceRpm: parsed.cadence.rpm,
+      timestampMs: Date.now(),
+    };
+    for (const listener of this.telemetryListeners) {
+      listener(payload);
+    }
+  };
+
+  getStatus(): PowerMeterStatusSnapshot {
+    return { ...this.status };
+  }
+
+  async connect(): Promise<void> {
+    const bt = getWebBluetooth();
+    if (!bt) {
+      this.emitStatus({
+        status: 'disconnected',
+        signalStrength: 0,
+        errorMessage:
+          'Web Bluetooth API is unavailable in this browser. Use Chrome or Edge over HTTPS/localhost.',
+      });
+      return;
+    }
+
+    this.clearReconnectTimer();
+    this.userInitiatedDisconnect = false;
+
+    try {
+      this.emitStatus({ status: 'connecting', errorMessage: null });
+      const device = await bt.requestDevice({
+        filters: [{ services: [SERVICE_CYCLING_POWER] }],
+        optionalServices: [SERVICE_CYCLING_POWER, SERVICE_DEVICE_INFO],
+      });
+      await this.attachToDevice(device);
+    } catch (err) {
+      this.cleanupCharacteristics();
+      this.cleanupDevice();
+      const { message, isCancelled } = formatBluetoothError(
+        err,
+        'Failed to pair Bluetooth power meter.'
+      );
+      this.emitStatus({
+        status: 'disconnected',
+        signalStrength: 0,
+        errorMessage: isCancelled ? null : message,
+      });
+    }
+  }
+
+  async connectExistingDevice(device: BleDeviceLike, silent = true): Promise<boolean> {
+    this.clearReconnectTimer();
+    this.userInitiatedDisconnect = false;
+    try {
+      this.emitStatus({
+        status: silent ? 'reconnecting' : 'connecting',
+        deviceId: device.id,
+        deviceName: device.name || this.status.deviceName || 'BLE Power Meter',
+        errorMessage: null,
+      });
+      await waitForBleAdvertisement(device, 3500);
+      await this.attachToDevice(device);
+      return true;
+    } catch (err) {
+      this.cleanupCharacteristics();
+      const { message } = formatBluetoothError(
+        err,
+        'Could not reconnect to saved Bluetooth power meter.'
+      );
+      this.emitStatus({
+        status: 'disconnected',
+        signalStrength: 0,
+        errorMessage: silent ? null : message,
+      });
+      return false;
+    }
+  }
+
+  private async attachToDevice(device: BleDeviceLike): Promise<void> {
+    if (!device.gatt) {
+      throw new Error('Selected power meter does not expose a GATT server.');
+    }
+
+    if (this.device !== device) {
+      this.cleanupDevice();
+      this.device = device;
+      this.device.addEventListener('gattserverdisconnected', this.handleDisconnected);
+    }
+
+    const gatt = device.gatt;
+    const server = await withBluetoothRetry(() => gatt.connect(), {
+      stepLabel: 'PowerMeter gatt.connect',
+      timeoutMs: BLE_CONNECT_TIMEOUT_MS,
+      maxAttempts: BLE_MAX_RETRIES,
+    });
+    const service = await withBluetoothRetry(
+      () => server.getPrimaryService(SERVICE_CYCLING_POWER),
+      {
+        stepLabel: 'PowerMeter getPrimaryService(0x1818)',
+        timeoutMs: BLE_CONNECT_TIMEOUT_MS,
+        maxAttempts: BLE_MAX_RETRIES,
+      }
+    );
+    const char = await withBluetoothRetry(
+      () => service.getCharacteristic(CHAR_CYCLING_POWER_MEASUREMENT),
+      {
+        stepLabel: 'PowerMeter getCharacteristic(0x2A63)',
+        timeoutMs: BLE_CONNECT_TIMEOUT_MS,
+        maxAttempts: BLE_MAX_RETRIES,
+      }
+    );
+
+    this.crankState = createCrankRevState();
+    this.powerChar = char;
+    this.powerChar.addEventListener('characteristicvaluechanged', this.handlePowerValue);
+    await withBluetoothRetry(() => char.startNotifications(), {
+      stepLabel: 'PowerMeter startNotifications(0x2A63)',
+      timeoutMs: BLE_CONNECT_TIMEOUT_MS,
+      maxAttempts: BLE_MAX_RETRIES,
+    });
+
+    this.reconnectAttempt = 0;
+    this.emitStatus({
+      status: 'connected',
+      deviceId: device.id,
+      deviceName: device.name || 'BLE Power Meter',
+      signalStrength: 95,
+      errorMessage: null,
+    });
+  }
+
+  private scheduleReconnect(): void {
+    this.clearReconnectTimer();
+    const targetDevice = this.device;
+    if (!targetDevice || this.userInitiatedDisconnect) return;
+
+    const delayMs = computeReconnectBackoffMs(this.reconnectAttempt);
+    this.reconnectAttempt += 1;
+
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.device || this.userInitiatedDisconnect) return;
+      void (async () => {
+        try {
+          await waitForBleAdvertisement(targetDevice, Math.min(3000, delayMs));
+          await this.attachToDevice(targetDevice);
+        } catch (err) {
+          if (this.userInitiatedDisconnect || !this.device) return;
+          const { message } = formatBluetoothError(err, 'Reconnect attempt failed.');
+          this.emitStatus({
+            status: 'reconnecting',
+            signalStrength: 0,
+            errorMessage: `Power meter reconnect retry #${this.reconnectAttempt}: ${message}`,
+          });
+          this.scheduleReconnect();
+        }
+      })();
+    }, delayMs);
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  async disconnect(): Promise<void> {
+    this.userInitiatedDisconnect = true;
+    this.clearReconnectTimer();
+    if (this.device?.gatt?.connected) {
+      this.device.gatt.disconnect();
+    }
+    this.cleanupCharacteristics();
+    this.cleanupDevice();
+    this.emitStatus({ status: 'disconnected', signalStrength: 0, errorMessage: null });
+  }
+
+  onTelemetry(listener: (data: PowerMeterTelemetry) => void): () => void {
+    this.telemetryListeners.add(listener);
+    return () => this.telemetryListeners.delete(listener);
+  }
+
+  onStatusChange(listener: (status: PowerMeterStatusSnapshot) => void): () => void {
+    this.statusListeners.add(listener);
+    return () => this.statusListeners.delete(listener);
+  }
+
+  dispose(): void {
+    void this.disconnect();
+    this.telemetryListeners.clear();
+    this.statusListeners.clear();
+  }
+
+  private cleanupCharacteristics(): void {
+    if (this.powerChar) {
+      this.powerChar.removeEventListener('characteristicvaluechanged', this.handlePowerValue);
+      this.powerChar = null;
+    }
+  }
+
+  private cleanupDevice(): void {
+    if (this.device) {
+      this.device.removeEventListener('gattserverdisconnected', this.handleDisconnected);
+      this.device = null;
+    }
+  }
+
+  private emitStatus(patch: Partial<PowerMeterStatusSnapshot>): void {
     this.status = { ...this.status, ...patch };
     const snap = this.getStatus();
     for (const listener of this.statusListeners) {

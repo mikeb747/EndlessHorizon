@@ -283,7 +283,7 @@ export function filterWorkoutsForLibrary(
 }
 
 /**
- * Format a millisecond timestamp as DDMMYYYY (e.g. 28112026) in local calendar time.
+ * Format a millisecond timestamp as DD-MM-YYYY (e.g. 25-12-2026) in local calendar time.
  */
 export function formatLastRiddenDate(timestampMs: number | null | undefined): string | null {
   if (typeof timestampMs !== 'number' || !Number.isFinite(timestampMs) || timestampMs <= 0) {
@@ -294,7 +294,7 @@ export function formatLastRiddenDate(timestampMs: number | null | undefined): st
   const dd = String(d.getDate()).padStart(2, '0');
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const yyyy = String(d.getFullYear());
-  return `${dd}${mm}${yyyy}`;
+  return `${dd}-${mm}-${yyyy}`;
 }
 
 /**

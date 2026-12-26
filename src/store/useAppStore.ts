@@ -18,10 +18,14 @@ import {
 import {
   clampFreeRideCenterWatts,
   computeFreeRideTargetWatts,
+  computeGradeSimTargetWatts,
   createFreeRideTerrain,
   FreeRideTerrainProfile,
   sampleFreeRideGrade,
+  stepFreeRideWatts,
 } from '../core/freeRide';
+import { buildFtpRampTestWorkout, isFtpRampTestWorkout } from '../core/ftpRampTest';
+import type { WorkoutBuilderDraft } from '../core/workoutBuilder';
 import {
   ActiveStepSnapshot,
   calculateCaloriesFromKj,
@@ -30,9 +34,16 @@ import { COGGAN_ZONES, getEffectiveFtp, PowerZoneInfo, ZoneNumber } from '../cor
 import { ParsedWorkout, parseZwoWorkout } from '../core/zwoParser';
 import { DeviceManager } from '../devices/deviceManager';
 import {
+  ErgSpiralAndRampController,
+  PowerMatchController,
+  scaleGradeByTrainerDifficulty,
+} from '../core/ergControl';
+import {
   CadenceSource,
   CadenceStatusSnapshot,
   HeartRateStatusSnapshot,
+  PowerMeterStatusSnapshot,
+  PowerSource,
   SavedDeviceRecord,
   TrainerStatusSnapshot,
 } from '../devices/types';
@@ -42,6 +53,7 @@ import {
   CompiledGpsRoute,
   GpsRoutePresetId,
   isValidGpsRoutePresetId,
+  sampleCompiledRouteGrade,
 } from '../recording/gpsRoutes';
 import type { NormalizedPoint } from '../recording/lineArtTracer';
 import { finalizeRecoveryToSavedRide, RideRecorder } from '../recording/rideRecorder';
@@ -81,7 +93,7 @@ import {
 } from '../world/weatherSystem';
 
 export type AppScreen = 'menu' | 'library' | 'ride';
-export type ModalType = 'devices' | 'settings' | 'routes' | 'summary' | 'rides' | null;
+export type ModalType = 'devices' | 'settings' | 'routes' | 'summary' | 'rides' | 'builder' | null;
 export type SceneryTheme =
   | 'neon-city'
   | 'neon-city-night'
@@ -95,6 +107,7 @@ export type FrameRateCap = 0 | 30 | 60 | 144;
 export type TextScale = 'standard' | 'large';
 export type WorkoutRunState = 'idle' | 'running' | 'paused' | 'completed';
 export type RideMode = 'workout' | 'freeride';
+export type TrainerControlMode = 'erg' | 'resistance';
 
 export const SCENERY_CYCLE_ORDER: readonly SceneryTheme[] = [
   'neon-city',
@@ -126,10 +139,17 @@ interface PersistedSettings {
   customGpsRouteClosed: boolean;
   importedGpxName: string;
   importedGpxPoints: NormalizedPoint[];
+  importedGpxElevationsM: number[] | null;
   importedGpxDistanceKm: number;
   importedGpxClosed: boolean;
   importedGpxOriginLat: number | null;
   importedGpxOriginLon: number | null;
+  freeRideGradeSimEnabled: boolean;
+  trainerDifficultyPct: number;
+  ergSpiralProtectionEnabled: boolean;
+  ergSoftRampEnabled: boolean;
+  powerMatchEnabled: boolean;
+  intervalBeepsEnabled: boolean;
   quality: QualityLevel;
   qualityOverride: QualityLevel | null;
   frameRateCap: FrameRateCap;
@@ -182,10 +202,17 @@ function loadPersistedSettings(): PersistedSettings {
     customGpsRouteClosed: false,
     importedGpxName: '',
     importedGpxPoints: [],
+    importedGpxElevationsM: null,
     importedGpxDistanceKm: 0,
     importedGpxClosed: false,
     importedGpxOriginLat: null,
     importedGpxOriginLon: null,
+    freeRideGradeSimEnabled: false,
+    trainerDifficultyPct: 50,
+    ergSpiralProtectionEnabled: true,
+    ergSoftRampEnabled: true,
+    powerMatchEnabled: false,
+    intervalBeepsEnabled: true,
     quality: initialAutoQuality.quality,
     qualityOverride: null,
     frameRateCap: 0,
@@ -301,6 +328,11 @@ function loadPersistedSettings(): PersistedSettings {
             )
             .slice(0, 600)
         : defaults.importedGpxPoints,
+      importedGpxElevationsM: Array.isArray(parsed.importedGpxElevationsM)
+        ? parsed.importedGpxElevationsM
+            .filter((e): e is number => typeof e === 'number' && Number.isFinite(e))
+            .slice(0, 600)
+        : defaults.importedGpxElevationsM,
       importedGpxDistanceKm:
         typeof parsed.importedGpxDistanceKm === 'number' &&
         Number.isFinite(parsed.importedGpxDistanceKm) &&
@@ -326,6 +358,31 @@ function loadPersistedSettings(): PersistedSettings {
         parsed.importedGpxOriginLon <= 180
           ? parsed.importedGpxOriginLon
           : defaults.importedGpxOriginLon,
+      freeRideGradeSimEnabled:
+        typeof parsed.freeRideGradeSimEnabled === 'boolean'
+          ? parsed.freeRideGradeSimEnabled
+          : defaults.freeRideGradeSimEnabled,
+      trainerDifficultyPct:
+        typeof parsed.trainerDifficultyPct === 'number' &&
+        Number.isFinite(parsed.trainerDifficultyPct)
+          ? Math.max(0, Math.min(100, Math.round(parsed.trainerDifficultyPct)))
+          : defaults.trainerDifficultyPct,
+      ergSpiralProtectionEnabled:
+        typeof parsed.ergSpiralProtectionEnabled === 'boolean'
+          ? parsed.ergSpiralProtectionEnabled
+          : defaults.ergSpiralProtectionEnabled,
+      ergSoftRampEnabled:
+        typeof parsed.ergSoftRampEnabled === 'boolean'
+          ? parsed.ergSoftRampEnabled
+          : defaults.ergSoftRampEnabled,
+      powerMatchEnabled:
+        typeof parsed.powerMatchEnabled === 'boolean'
+          ? parsed.powerMatchEnabled
+          : defaults.powerMatchEnabled,
+      intervalBeepsEnabled:
+        typeof parsed.intervalBeepsEnabled === 'boolean'
+          ? parsed.intervalBeepsEnabled
+          : defaults.intervalBeepsEnabled,
       qualityOverride:
         parsed.qualityOverride === 'low' ||
         parsed.qualityOverride === 'medium' ||
@@ -491,6 +548,7 @@ function saveCustomWorkouts(workouts: readonly ParsedWorkout[]): void {
 export interface AppState {
   // Navigation & modals
   screen: AppScreen;
+  libraryReturnScreen: 'menu' | 'ride';
   activeModal: ModalType;
   leftDrawerOpen: boolean;
 
@@ -508,10 +566,23 @@ export interface AppState {
   customGpsRouteClosed: boolean;
   importedGpxName: string;
   importedGpxPoints: NormalizedPoint[];
+  importedGpxElevationsM: number[] | null;
   importedGpxDistanceKm: number;
   importedGpxClosed: boolean;
   importedGpxOriginLat: number | null;
   importedGpxOriginLon: number | null;
+  freeRideGradeSimEnabled: boolean;
+  trainerDifficultyPct: number;
+  ergSpiralProtectionEnabled: boolean;
+  ergSoftRampEnabled: boolean;
+  powerMatchEnabled: boolean;
+  intervalBeepsEnabled: boolean;
+  trainerControlMode: TrainerControlMode;
+  resistanceLevelPct: number;
+  ergSpiralEasingActive: boolean;
+  ergSoftRampActive: boolean;
+  powerMatchOffsetWatts: number;
+  builderInitialDraft: WorkoutBuilderDraft | null;
   quality: QualityLevel;
   qualityOverride: QualityLevel | null;
   autoDetectedQuality: QualityLevel;
@@ -527,6 +598,7 @@ export interface AppState {
   showHoloCards: boolean;
   showFps: boolean;
   showGraph: boolean;
+  controlsBarMinimized: boolean;
   simulationEnabled: boolean;
   autoPauseEnabled: boolean;
   cadenceMatchingEnabled: boolean;
@@ -569,6 +641,8 @@ export interface AppState {
   // Live telemetry
   instantPower: number;
   power3sAvg: number;
+  powerSource: PowerSource;
+  externalPowerWatts: number;
   cadence: number;
   cadenceTimestampMs: number;
   cadenceSource: CadenceSource;
@@ -584,6 +658,7 @@ export interface AppState {
   trainerStatus: TrainerStatusSnapshot;
   hrStatus: HeartRateStatusSnapshot;
   cadenceStatus: CadenceStatusSnapshot;
+  powerMeterStatus: PowerMeterStatusSnapshot;
   savedDevices: SavedDeviceRecord[];
   silentReconnectAvailable: boolean;
   reconnectingLastDevices: boolean;
@@ -608,6 +683,9 @@ export interface AppState {
   setLeftDrawerOpen: (open: boolean) => void;
 
   selectWorkout: (workoutId: string, openRide?: boolean) => void;
+  startFtpRampTest: () => void;
+  openWorkoutBuilder: (draft?: WorkoutBuilderDraft | null) => void;
+  saveBuilderWorkout: (workout: ParsedWorkout, openRide?: boolean) => void;
   importWorkoutFiles: (
     files: Array<{ relativePath: string; xml: string }>,
     targetFolderPath?: string
@@ -617,6 +695,8 @@ export interface AppState {
   deleteCustomFolder: (folderPath: string) => void;
   startFreeRide: (initialZone?: ZoneNumber, autoStart?: boolean) => void;
   setFreeRideZone: (zone: ZoneNumber) => void;
+  setFreeRideGradeSimEnabled: (enabled: boolean) => void;
+  toggleFreeRideGradeSim: () => void;
   adjustFreeRideWatts: (deltaWatts: number) => void;
   resetFreeRideOffset: () => void;
 
@@ -630,10 +710,20 @@ export interface AppState {
   seekToTime: (elapsedSec: number) => void;
   endWorkout: () => void;
   resetWorkout: () => void;
+  extendCurrentStep: (extraSec: number) => void;
 
   setFtp: (ftp: number) => void;
   adjustIntensity: (deltaPct: number) => void;
   resetIntensityOffset: () => void;
+  setTrainerControlMode: (mode: TrainerControlMode) => void;
+  toggleTrainerControlMode: () => void;
+  adjustResistanceLevel: (deltaPct: number) => void;
+  setResistanceLevel: (pct: number) => void;
+  setTrainerDifficultyPct: (pct: number) => void;
+  setErgSpiralProtectionEnabled: (enabled: boolean) => void;
+  setErgSoftRampEnabled: (enabled: boolean) => void;
+  setPowerMatchEnabled: (enabled: boolean) => void;
+  setIntervalBeepsEnabled: (enabled: boolean) => void;
   setSceneryTheme: (theme: SceneryTheme) => void;
   setSceneryCycleMinutes: (minutes: SceneryCycleMinutes) => void;
   setWeatherMode: (mode: WeatherMode) => void;
@@ -646,6 +736,7 @@ export interface AppState {
   setImportedGpxRoute: (track: {
     name: string;
     points: NormalizedPoint[];
+    elevationsM?: number[] | null;
     distanceKm: number;
     closedLoop: boolean;
     originLat: number;
@@ -665,6 +756,7 @@ export interface AppState {
   setShowFps: (show: boolean) => void;
   setShowGraph: (show: boolean) => void;
   toggleGraph: () => void;
+  toggleControlsBarMinimized: () => void;
   setAutoPauseEnabled: (enabled: boolean) => void;
   setCadenceMatchingEnabled: (enabled: boolean) => void;
   setAudioEnabled: (enabled: boolean) => void;
@@ -685,6 +777,8 @@ export interface AppState {
   disconnectHeartRate: () => Promise<void>;
   connectBleCadence: () => Promise<void>;
   disconnectCadence: () => Promise<void>;
+  connectBlePowerMeter: () => Promise<void>;
+  disconnectPowerMeter: () => Promise<void>;
   reconnectLastDevices: () => Promise<void>;
   forgetSavedDevice: (deviceId: string) => void;
   refreshSavedRides: () => Promise<void>;
@@ -705,6 +799,10 @@ const initialWorkout = resolveInitialActiveWorkout(
 );
 
 const rideRecorder = new RideRecorder();
+const ergController = new ErgSpiralAndRampController();
+const powerMatchController = new PowerMatchController();
+let lastDispatchedErgWatts: number | null = null;
+let lastDispatchedGradePct: number | null = null;
 let deviceManager: DeviceManager | null = null;
 let hudSyncTimer: number | null = null;
 let initialized = false;
@@ -729,6 +827,8 @@ function flushTelemetryBufferToHud(): void {
   const s = useAppStore.getState();
   const nextPower = liveTelemetryBuffer.instantPower;
   const nextPower3s = liveTelemetryBuffer.power3sAvg;
+  const nextPowerSrc = liveTelemetryBuffer.powerSource;
+  const nextExternalPower = liveTelemetryBuffer.externalPowerWatts;
   const nextHr = liveTelemetryBuffer.heartRate;
   const nextCadence = liveTelemetryBuffer.cadence;
   const nextCadSensor = liveTelemetryBuffer.cadenceSensorRpm;
@@ -739,6 +839,8 @@ function flushTelemetryBufferToHud(): void {
   if (
     s.instantPower === nextPower &&
     s.power3sAvg === nextPower3s &&
+    s.powerSource === nextPowerSrc &&
+    s.externalPowerWatts === nextExternalPower &&
     s.heartRate === nextHr &&
     s.cadence === nextCadence &&
     s.cadenceSensorRpm === nextCadSensor &&
@@ -752,6 +854,8 @@ function flushTelemetryBufferToHud(): void {
   useAppStore.setState({
     instantPower: nextPower,
     power3sAvg: nextPower3s,
+    powerSource: nextPowerSrc,
+    externalPowerWatts: nextExternalPower,
     heartRate: nextHr,
     cadence: nextCadence,
     cadenceSensorRpm: nextCadSensor,
@@ -759,6 +863,94 @@ function flushTelemetryBufferToHud(): void {
     cadenceSource: nextCadSrc,
     speedKmh: nextSpeed,
   });
+}
+
+function dispatchTrainerControl(opts: {
+  desiredErgWatts: number;
+  dtSec: number;
+  stepChangedAtMs?: number;
+  forceSend?: boolean;
+}): void {
+  const state = useAppStore.getState();
+  if (state.runState !== 'running' && !opts.forceSend) return;
+  const dm = ensureDeviceManager();
+
+  // 1) Free Ride native FTMS Grade Simulation (0x11) scaled by Trainer Difficulty %
+  if (state.rideMode === 'freeride' && state.freeRideGradeSimEnabled) {
+    const scaledGradePct = scaleGradeByTrainerDifficulty(
+      state.freeRideGrade * 100,
+      state.trainerDifficultyPct
+    );
+    if (
+      opts.forceSend ||
+      lastDispatchedGradePct === null ||
+      Math.abs(scaledGradePct - lastDispatchedGradePct) >= 0.05
+    ) {
+      lastDispatchedGradePct = scaledGradePct;
+      lastDispatchedErgWatts = null;
+      void dm.sendTrainerGradeSim(scaledGradePct);
+    }
+    if (state.ergSpiralEasingActive || state.ergSoftRampActive) {
+      useAppStore.setState({ ergSpiralEasingActive: false, ergSoftRampActive: false });
+    }
+    return;
+  }
+
+  // 2) Workout Resistance Mode (FTMS 0x04)
+  if (state.rideMode === 'workout' && state.trainerControlMode === 'resistance') {
+    lastDispatchedGradePct = null;
+    lastDispatchedErgWatts = null;
+    if (opts.forceSend) {
+      void dm.sendTrainerResistance(state.resistanceLevelPct);
+    }
+    if (state.ergSpiralEasingActive || state.ergSoftRampActive) {
+      useAppStore.setState({ ergSpiralEasingActive: false, ergSoftRampActive: false });
+    }
+    return;
+  }
+
+  // 3) ERG Mode (Workout ERG or Free Ride ERG) with Spiral-of-Death protection, Soft Ramp & PowerMatch
+  lastDispatchedGradePct = null;
+  const ergResult = ergController.step({
+    desiredTargetWatts: opts.desiredErgWatts,
+    cadenceRpm: liveTelemetryBuffer.cadence,
+    dtSec: opts.dtSec,
+    spiralProtectionEnabled: state.ergSpiralProtectionEnabled,
+    softRampEnabled: state.ergSoftRampEnabled,
+  });
+
+  const externalConnected =
+    state.powerMeterStatus.status === 'connected' && liveTelemetryBuffer.lastPowerMeterMs > 0;
+  const pmOffset = powerMatchController.update({
+    enabled: state.powerMatchEnabled,
+    externalConnected,
+    externalPowerW: liveTelemetryBuffer.externalPowerWatts,
+    trainerPowerW: liveTelemetryBuffer.trainerPowerWatts,
+    cadenceRpm: liveTelemetryBuffer.cadence,
+  });
+  const finalWatts = powerMatchController.applyToTarget(ergResult.commandedWatts);
+
+  if (
+    opts.forceSend ||
+    opts.stepChangedAtMs !== undefined ||
+    lastDispatchedErgWatts === null ||
+    Math.abs(finalWatts - lastDispatchedErgWatts) >= 1
+  ) {
+    lastDispatchedErgWatts = finalWatts;
+    void dm.sendErgTarget(finalWatts, opts.stepChangedAtMs);
+  }
+
+  if (
+    state.ergSpiralEasingActive !== ergResult.spiralEasingActive ||
+    state.ergSoftRampActive !== ergResult.softRampActive ||
+    state.powerMatchOffsetWatts !== pmOffset
+  ) {
+    useAppStore.setState({
+      ergSpiralEasingActive: ergResult.spiralEasingActive,
+      ergSoftRampActive: ergResult.softRampActive,
+      powerMatchOffsetWatts: pmOffset,
+    });
+  }
 }
 
 function startHudSyncTimer(): void {
@@ -803,6 +995,7 @@ function compileActiveRouteFromConfig(cfg: {
   customGpsRouteClosed: boolean;
   importedGpxName: string;
   importedGpxPoints: NormalizedPoint[];
+  importedGpxElevationsM?: number[] | null;
   importedGpxDistanceKm: number;
   importedGpxClosed: boolean;
   importedGpxOriginLat: number | null;
@@ -822,11 +1015,36 @@ function compileActiveRouteFromConfig(cfg: {
     customClosedLoop: cfg.customGpsRouteClosed,
     customGpxName: cfg.importedGpxName,
     customGpxPoints: cfg.importedGpxPoints,
+    customGpxElevationsM: cfg.importedGpxElevationsM ?? null,
     customGpxDistanceKm: cfg.importedGpxDistanceKm,
     customGpxClosedLoop: cfg.importedGpxClosed,
     customGpxOriginLat: cfg.importedGpxOriginLat,
     customGpxOriginLon: cfg.importedGpxOriginLon,
   });
+}
+
+function resolveFreeRideGrade(
+  activeGpsRoute: CompiledGpsRoute | null,
+  terrain: FreeRideTerrainProfile,
+  distanceM: number
+): number {
+  if (activeGpsRoute && activeGpsRoute.hasElevation) {
+    return sampleCompiledRouteGrade(activeGpsRoute, distanceM);
+  }
+  return sampleFreeRideGrade(terrain, distanceM);
+}
+
+function resolveFreeRideTargetWatts(cfg: {
+  gradeSimEnabled: boolean;
+  zone: ZoneNumber;
+  ftp: number;
+  offsetWatts: number;
+  grade: number;
+}): number {
+  if (cfg.gradeSimEnabled) {
+    return computeGradeSimTargetWatts(cfg.grade, cfg.ftp, cfg.offsetWatts);
+  }
+  return computeFreeRideTargetWatts(cfg.zone, cfg.ftp, cfg.offsetWatts, cfg.grade);
 }
 
 const initialActiveGpsRoute = compileActiveRouteFromConfig({
@@ -837,6 +1055,7 @@ const initialActiveGpsRoute = compileActiveRouteFromConfig({
   customGpsRouteClosed: initialSettings.customGpsRouteClosed,
   importedGpxName: initialSettings.importedGpxName,
   importedGpxPoints: initialSettings.importedGpxPoints,
+  importedGpxElevationsM: initialSettings.importedGpxElevationsM,
   importedGpxDistanceKm: initialSettings.importedGpxDistanceKm,
   importedGpxClosed: initialSettings.importedGpxClosed,
   importedGpxOriginLat: initialSettings.importedGpxOriginLat,
@@ -917,6 +1136,7 @@ function ensureDeviceManager(): DeviceManager {
       // Zero-allocation write directly into module-level ring buffer (no React setState here)
       const state = useAppStore.getState();
       const dedicatedCadenceConnected = state.cadenceStatus.status === 'connected';
+      const externalPowerConnected = state.powerMeterStatus.status === 'connected';
       const trainerCadenceSource: CadenceSource = state.trainerStatus.isSimulated
         ? 'simulated'
         : 'ble-trainer';
@@ -927,7 +1147,8 @@ function ensureDeviceManager(): DeviceManager {
         data.speedKmh,
         data.timestampMs,
         trainerCadenceSource,
-        dedicatedCadenceConnected
+        dedicatedCadenceConnected,
+        externalPowerConnected
       );
 
       // Automatically resume if the rider was auto-paused and starts pedalling again
@@ -935,7 +1156,7 @@ function ensureDeviceManager(): DeviceManager {
         state.autoPauseEnabled &&
         state.runState === 'paused' &&
         state.autoPaused &&
-        (data.instantPower > 0 || liveTelemetryBuffer.cadence > 0)
+        (liveTelemetryBuffer.instantPower > 0 || liveTelemetryBuffer.cadence > 0)
       ) {
         state.resumeWorkout();
       }
@@ -950,8 +1171,17 @@ function ensureDeviceManager(): DeviceManager {
               ? 'simulated'
               : 'ble-trainer'
             : 'none';
+      const nextPowerSource: PowerSource =
+        state.powerMeterStatus.status === 'connected'
+          ? 'ble-power'
+          : trainerStatus.status === 'connected'
+            ? trainerStatus.isSimulated
+              ? 'simulated'
+              : 'ble-trainer'
+            : 'none';
       liveTelemetryBuffer.cadenceSource = nextSource;
-      useAppStore.setState({ trainerStatus, cadenceSource: nextSource });
+      liveTelemetryBuffer.powerSource = nextPowerSource;
+      useAppStore.setState({ trainerStatus, cadenceSource: nextSource, powerSource: nextPowerSource });
     },
     onHeartRateTelemetry: (data) => {
       // Zero-allocation direct write into ring buffer (flushed to HUD at ~4 Hz)
@@ -992,6 +1222,45 @@ function ensureDeviceManager(): DeviceManager {
         cadenceStatus,
         cadenceSource: nextSource,
         ...(cadenceStatus.status !== 'connected' ? { cadenceSensorRpm: 0 } : {}),
+      });
+    },
+    onPowerMeterTelemetry: (data) => {
+      liveTelemetryBuffer.pushExternalPower(data.instantPower, data.timestampMs);
+      const state = useAppStore.getState();
+      if (
+        state.autoPauseEnabled &&
+        state.runState === 'paused' &&
+        state.autoPaused &&
+        data.instantPower > 0
+      ) {
+        state.resumeWorkout();
+      }
+    },
+    onPowerMeterStatus: (powerMeterStatus) => {
+      const state = useAppStore.getState();
+      const trainerConnected = state.trainerStatus.status === 'connected';
+      const nextPowerSource: PowerSource =
+        powerMeterStatus.status === 'connected'
+          ? 'ble-power'
+          : trainerConnected
+            ? state.trainerStatus.isSimulated
+              ? 'simulated'
+              : 'ble-trainer'
+            : 'none';
+      if (powerMeterStatus.status !== 'connected') {
+        liveTelemetryBuffer.clearExternalPower(
+          trainerConnected,
+          state.trainerStatus.isSimulated
+        );
+        powerMatchController.reset();
+      }
+      liveTelemetryBuffer.powerSource = nextPowerSource;
+      useAppStore.setState({
+        powerMeterStatus,
+        powerSource: nextPowerSource,
+        ...(powerMeterStatus.status !== 'connected'
+          ? { externalPowerWatts: 0, powerMatchOffsetWatts: 0 }
+          : {}),
       });
     },
     onSavedDevicesChange: (savedDevices) => {
@@ -1043,33 +1312,44 @@ function handleEngineStateUpdate(event: WorkoutTickEvent): void {
     return;
   }
 
-  // Compute live target watts and road grade based on ride mode
+  // Compute live target watts and road grade based on ride mode & real GPX elevation
   let targetWatts = event.snapshot.targetWatts;
-  let gradePct = getZoneGradient(event.snapshot.zone.zone, state.sceneryTheme) * 100;
+  let gradePct = state.activeGpsRoute?.hasElevation
+    ? sampleCompiledRouteGrade(state.activeGpsRoute, state.rideDistanceM) * 100
+    : getZoneGradient(event.snapshot.zone.zone, state.sceneryTheme) * 100;
   let nextFreeRideGrade = state.freeRideGrade;
   let nextFreeRideTargetWatts = state.freeRideTargetWatts;
   let stepIndexForRecord = event.snapshot.stepIndex;
   let stepLabelForRecord = event.snapshot.step.label;
 
   if (state.rideMode === 'freeride') {
-    nextFreeRideGrade = sampleFreeRideGrade(state.freeRideTerrain, state.rideDistanceM);
-    nextFreeRideTargetWatts = computeFreeRideTargetWatts(
-      state.freeRideZone,
-      state.ftp,
-      state.freeRideOffsetWatts,
-      nextFreeRideGrade
+    nextFreeRideGrade = resolveFreeRideGrade(
+      state.activeGpsRoute,
+      state.freeRideTerrain,
+      state.rideDistanceM
     );
+    nextFreeRideTargetWatts = resolveFreeRideTargetWatts({
+      gradeSimEnabled: state.freeRideGradeSimEnabled,
+      zone: state.freeRideZone,
+      ftp: state.ftp,
+      offsetWatts: state.freeRideOffsetWatts,
+      grade: nextFreeRideGrade,
+    });
     targetWatts = nextFreeRideTargetWatts;
     gradePct = nextFreeRideGrade * 100;
     const zoneInfo = COGGAN_ZONES[state.freeRideZone];
     stepIndexForRecord = state.freeRideZone;
-    stepLabelForRecord = `Free Ride · ${zoneInfo.code} ${zoneInfo.name}`;
-
-    if (Math.abs(nextFreeRideTargetWatts - state.freeRideTargetWatts) >= 1) {
-      const dm = ensureDeviceManager();
-      void dm.sendErgTarget(nextFreeRideTargetWatts, event.nowMs);
-    }
+    stepLabelForRecord = state.freeRideGradeSimEnabled
+      ? `Free Ride · Grade Sim (${gradePct.toFixed(1)}%)`
+      : `Free Ride · ${zoneInfo.code} ${zoneInfo.name}`;
   }
+
+  // Dispatch 1 Hz trainer control (Grade Sim 0x11, Resistance 0x04, or ERG + Spiral/SoftRamp/PowerMatch)
+  dispatchTrainerControl({
+    desiredErgWatts: targetWatts,
+    dtSec,
+    stepChangedAtMs: event.stepChanged ? event.nowMs : undefined,
+  });
 
   // Record 1 Hz telemetry on wall-clock seconds, explicitly filling any missed seconds
   const emittedSamples = rideRecorder.recordOnWallClock({
@@ -1171,11 +1451,15 @@ function clearFinishSummaryTimer(): void {
 workoutEngine.setCallbacks({
   onStateUpdate: handleEngineStateUpdate,
   onErgCommand: ({ targetWatts, reason, nowMs }) => {
-    const dm = ensureDeviceManager();
     const state = useAppStore.getState();
     const resolvedTarget =
       state.rideMode === 'freeride' ? state.freeRideTargetWatts : targetWatts;
-    void dm.sendErgTarget(resolvedTarget, reason === 'step-change' ? nowMs : undefined);
+    dispatchTrainerControl({
+      desiredErgWatts: resolvedTarget,
+      dtSec: 0,
+      stepChangedAtMs: reason === 'step-change' ? nowMs : undefined,
+      forceSend: reason !== 'ramp',
+    });
   },
   onComplete: ({ elapsedSec, snapshot, nowMs }) => {
     const dm = ensureDeviceManager();
@@ -1216,10 +1500,17 @@ function persistFromStore(): void {
     customGpsRouteClosed: s.customGpsRouteClosed,
     importedGpxName: s.importedGpxName,
     importedGpxPoints: s.importedGpxPoints,
+    importedGpxElevationsM: s.importedGpxElevationsM,
     importedGpxDistanceKm: s.importedGpxDistanceKm,
     importedGpxClosed: s.importedGpxClosed,
     importedGpxOriginLat: s.importedGpxOriginLat,
     importedGpxOriginLon: s.importedGpxOriginLon,
+    freeRideGradeSimEnabled: s.freeRideGradeSimEnabled,
+    trainerDifficultyPct: s.trainerDifficultyPct,
+    ergSpiralProtectionEnabled: s.ergSpiralProtectionEnabled,
+    ergSoftRampEnabled: s.ergSoftRampEnabled,
+    powerMatchEnabled: s.powerMatchEnabled,
+    intervalBeepsEnabled: s.intervalBeepsEnabled,
     quality: s.quality,
     qualityOverride: s.qualityOverride,
     frameRateCap: s.frameRateCap,
@@ -1250,6 +1541,7 @@ function persistFromStore(): void {
 
 export const useAppStore = create<AppState>((set, get) => ({
   screen: 'menu',
+  libraryReturnScreen: 'menu',
   activeModal: null,
   leftDrawerOpen: false,
 
@@ -1266,10 +1558,23 @@ export const useAppStore = create<AppState>((set, get) => ({
   customGpsRouteClosed: initialSettings.customGpsRouteClosed,
   importedGpxName: initialSettings.importedGpxName,
   importedGpxPoints: initialSettings.importedGpxPoints,
+  importedGpxElevationsM: initialSettings.importedGpxElevationsM,
   importedGpxDistanceKm: initialSettings.importedGpxDistanceKm,
   importedGpxClosed: initialSettings.importedGpxClosed,
   importedGpxOriginLat: initialSettings.importedGpxOriginLat,
   importedGpxOriginLon: initialSettings.importedGpxOriginLon,
+  freeRideGradeSimEnabled: initialSettings.freeRideGradeSimEnabled,
+  trainerDifficultyPct: initialSettings.trainerDifficultyPct,
+  ergSpiralProtectionEnabled: initialSettings.ergSpiralProtectionEnabled,
+  ergSoftRampEnabled: initialSettings.ergSoftRampEnabled,
+  powerMatchEnabled: initialSettings.powerMatchEnabled,
+  intervalBeepsEnabled: initialSettings.intervalBeepsEnabled,
+  trainerControlMode: 'erg',
+  resistanceLevelPct: 30,
+  ergSpiralEasingActive: false,
+  ergSoftRampActive: false,
+  powerMatchOffsetWatts: 0,
+  builderInitialDraft: null,
   quality: initialSettings.quality,
   qualityOverride: initialSettings.qualityOverride,
   autoDetectedQuality: initialAutoQuality.quality,
@@ -1285,6 +1590,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   showHoloCards: initialSettings.showHoloCards,
   showFps: initialSettings.showFps,
   showGraph: initialSettings.showGraph,
+  controlsBarMinimized: false,
   simulationEnabled: initialSettings.simulationEnabled,
   autoPauseEnabled: initialSettings.autoPauseEnabled,
   cadenceMatchingEnabled: initialSettings.cadenceMatchingEnabled,
@@ -1322,6 +1628,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   instantPower: 0,
   power3sAvg: 0,
+  powerSource: 'none',
+  externalPowerWatts: 0,
   cadence: 0,
   cadenceTimestampMs: 0,
   cadenceSource: 'none',
@@ -1351,6 +1659,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     errorMessage: null,
   },
   cadenceStatus: {
+    status: 'disconnected',
+    deviceId: null,
+    deviceName: null,
+    signalStrength: 0,
+    isSimulated: false,
+    errorMessage: null,
+  },
+  powerMeterStatus: {
     status: 'disconnected',
     deviceId: null,
     deviceName: null,
@@ -1440,7 +1756,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  setScreen: (screen) => set({ screen }),
+  setScreen: (screen) =>
+    set((state) => ({
+      screen,
+      libraryReturnScreen:
+        screen === 'library'
+          ? state.screen === 'ride'
+            ? 'ride'
+            : state.screen === 'menu'
+              ? 'menu'
+              : state.libraryReturnScreen
+          : state.libraryReturnScreen,
+    })),
   setActiveModal: (activeModal) =>
     set((state) => ({
       activeModal,
@@ -1469,6 +1796,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       customGpsRouteClosed: state.customGpsRouteClosed,
       importedGpxName: state.importedGpxName,
       importedGpxPoints: state.importedGpxPoints,
+      importedGpxElevationsM: state.importedGpxElevationsM,
       importedGpxDistanceKm: state.importedGpxDistanceKm,
       importedGpxClosed: state.importedGpxClosed,
       importedGpxOriginLat: state.importedGpxOriginLat,
@@ -1476,8 +1804,16 @@ export const useAppStore = create<AppState>((set, get) => ({
       rideMode: 'workout',
       workoutDurationSec: found.totalDuration,
     });
+    ergController.reset(snap?.targetWatts ?? 0);
+    powerMatchController.reset();
+    lastDispatchedErgWatts = null;
+    lastDispatchedGradePct = null;
     set({
       rideMode: 'workout',
+      trainerControlMode: 'erg',
+      ergSpiralEasingActive: false,
+      ergSoftRampActive: false,
+      powerMatchOffsetWatts: 0,
       activeWorkout: found,
       activeGpsRoute,
       visitedSceneries: [state.sceneryTheme],
@@ -1500,6 +1836,111 @@ export const useAppStore = create<AppState>((set, get) => ({
       intervalPulseCount: 0,
       screen: openRide ? 'ride' : state.screen,
     });
+  },
+
+  startFtpRampTest: () => {
+    const state = get();
+    const rampWorkout = buildFtpRampTestWorkout(state.ftp);
+    clearFinishSummaryTimer();
+    liveTelemetryBuffer.resetRollingPower();
+    rideHistoryBuffer.reset();
+    liveTssTracker.reset();
+    rideRecorder.reset();
+    const snap = workoutEngine.loadWorkout(rampWorkout, {
+      ftp: state.ftp,
+      intensityOffsetPct: 0,
+    });
+    const activeGpsRoute = compileActiveRouteFromConfig({
+      gpsRoutePreset: state.gpsRoutePreset,
+      gpsRouteTargetKm: state.gpsRouteTargetKm,
+      customGpsRouteName: state.customGpsRouteName,
+      customGpsRoutePoints: state.customGpsRoutePoints,
+      customGpsRouteClosed: state.customGpsRouteClosed,
+      importedGpxName: state.importedGpxName,
+      importedGpxPoints: state.importedGpxPoints,
+      importedGpxElevationsM: state.importedGpxElevationsM,
+      importedGpxDistanceKm: state.importedGpxDistanceKm,
+      importedGpxClosed: state.importedGpxClosed,
+      importedGpxOriginLat: state.importedGpxOriginLat,
+      importedGpxOriginLon: state.importedGpxOriginLon,
+      rideMode: 'workout',
+      workoutDurationSec: rampWorkout.totalDuration,
+    });
+    ergController.reset(snap?.targetWatts ?? 0);
+    powerMatchController.reset();
+    lastDispatchedErgWatts = null;
+    lastDispatchedGradePct = null;
+    set({
+      rideMode: 'workout',
+      trainerControlMode: 'erg',
+      ergSpiralEasingActive: false,
+      ergSoftRampActive: false,
+      powerMatchOffsetWatts: 0,
+      intensityOffsetPct: 0,
+      activeWorkout: rampWorkout,
+      activeGpsRoute,
+      visitedSceneries: [state.sceneryTheme],
+      sceneryCycleElapsedSec: 0,
+      runState: 'idle',
+      elapsedSec: 0,
+      activeSnapshot: snap,
+      historyVersion: rideHistoryBuffer.version,
+      lastResumeGapSec: 0,
+      totalWorkKj: 0,
+      calories: 0,
+      liveTss: 0,
+      autoPaused: false,
+      zeroPedalSec: 0,
+      rideStartTimeMs: null,
+      rideDistanceM: 0,
+      rideAltitudeM: VIRTUAL_START_ALTITUDE_M,
+      rideAscentM: 0,
+      rideLapCount: 0,
+      intervalPulseCount: 0,
+      activeModal: null,
+      screen: 'ride',
+    });
+  },
+
+  openWorkoutBuilder: (draft = null) => {
+    set({
+      builderInitialDraft: draft,
+      activeModal: 'builder',
+    });
+  },
+
+  saveBuilderWorkout: (workout, openRide = false) => {
+    const state = get();
+    const cleanFolder = normalizeFolderPath(workout.folderPath);
+    const normalizedWorkout: ParsedWorkout = {
+      ...workout,
+      folderPath: cleanFolder,
+      isCustom: true,
+    };
+    const exists = state.workouts.some((w) => w.id === normalizedWorkout.id);
+    const nextWorkouts = exists
+      ? state.workouts.map((w) => (w.id === normalizedWorkout.id ? normalizedWorkout : w))
+      : [...state.workouts, normalizedWorkout];
+    const nextFolders = cleanFolder && !state.customFolders.includes(cleanFolder)
+      ? [...state.customFolders, cleanFolder].sort((a, b) =>
+          a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+        )
+      : state.customFolders;
+
+    set({
+      workouts: nextWorkouts,
+      customFolders: nextFolders,
+      activeModal: null,
+      builderInitialDraft: null,
+    });
+    saveCustomWorkouts(nextWorkouts);
+    persistFromStore();
+
+    if (openRide) {
+      get().selectWorkout(normalizedWorkout.id, true);
+    } else if (state.activeWorkout.id === normalizedWorkout.id) {
+      get().selectWorkout(normalizedWorkout.id, false);
+    }
   },
 
   importWorkoutFiles: (files, targetFolderPath = '') => {
@@ -1624,9 +2065,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     rideRecorder.reset();
     const state = get();
     const terrain = createFreeRideTerrain();
-    const grade = sampleFreeRideGrade(terrain, 0);
     const ftp = state.ftp;
-    const targetWatts = computeFreeRideTargetWatts(initialZone, ftp, 0, grade);
     const snap = workoutEngine.loadWorkout(FREE_RIDE_SESSION_WORKOUT, {
       ftp,
       intensityOffsetPct: 0,
@@ -1639,6 +2078,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       customGpsRouteClosed: state.customGpsRouteClosed,
       importedGpxName: state.importedGpxName,
       importedGpxPoints: state.importedGpxPoints,
+      importedGpxElevationsM: state.importedGpxElevationsM,
       importedGpxDistanceKm: state.importedGpxDistanceKm,
       importedGpxClosed: state.importedGpxClosed,
       importedGpxOriginLat: state.importedGpxOriginLat,
@@ -1646,8 +2086,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       rideMode: 'freeride',
       workoutDurationSec: 0,
     });
+    const grade = resolveFreeRideGrade(activeGpsRoute, terrain, 0);
+    const targetWatts = resolveFreeRideTargetWatts({
+      gradeSimEnabled: state.freeRideGradeSimEnabled,
+      zone: initialZone,
+      ftp,
+      offsetWatts: 0,
+      grade,
+    });
+    ergController.reset(targetWatts);
+    powerMatchController.reset();
+    lastDispatchedErgWatts = null;
+    lastDispatchedGradePct = null;
     set({
       rideMode: 'freeride',
+      trainerControlMode: 'erg',
+      ergSpiralEasingActive: false,
+      ergSoftRampActive: false,
+      powerMatchOffsetWatts: 0,
       activeGpsRoute,
       visitedSceneries: [state.sceneryTheme],
       sceneryCycleElapsedSec: 0,
@@ -1684,59 +2140,113 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setFreeRideZone: (zone) => {
     const state = get();
-    const targetWatts = computeFreeRideTargetWatts(zone, state.ftp, 0, state.freeRideGrade);
+    const targetWatts = resolveFreeRideTargetWatts({
+      gradeSimEnabled: false,
+      zone,
+      ftp: state.ftp,
+      offsetWatts: 0,
+      grade: state.freeRideGrade,
+    });
     const zoneInfo = COGGAN_ZONES[zone];
     if (rideRecorder.getStartTimeMs() !== null) {
       rideRecorder.markStepChange(zone, `Free Ride · ${zoneInfo.code} ${zoneInfo.name}`, Date.now());
     }
     set({
       freeRideZone: zone,
+      freeRideGradeSimEnabled: false,
       freeRideOffsetWatts: 0,
       freeRideTargetWatts: targetWatts,
       rideLapCount: rideRecorder.getLapCount(),
       intervalPulseCount: state.intervalPulseCount + 1,
     });
+    persistFromStore();
     if (state.runState === 'running') {
-      void ensureDeviceManager().sendErgTarget(targetWatts);
+      dispatchTrainerControl({ desiredErgWatts: targetWatts, dtSec: 0, forceSend: true });
     }
+  },
+
+  setFreeRideGradeSimEnabled: (enabled) => {
+    const state = get();
+    const grade = resolveFreeRideGrade(
+      state.activeGpsRoute,
+      state.freeRideTerrain,
+      state.rideDistanceM
+    );
+    const offsetWatts = enabled ? 0 : state.freeRideOffsetWatts;
+    const targetWatts = resolveFreeRideTargetWatts({
+      gradeSimEnabled: enabled,
+      zone: state.freeRideZone,
+      ftp: state.ftp,
+      offsetWatts,
+      grade,
+    });
+    set({
+      freeRideGradeSimEnabled: enabled,
+      freeRideOffsetWatts: offsetWatts,
+      freeRideGrade: grade,
+      freeRideTargetWatts: targetWatts,
+    });
+    persistFromStore();
+    if (state.rideMode === 'freeride' && state.runState === 'running') {
+      dispatchTrainerControl({ desiredErgWatts: targetWatts, dtSec: 0, forceSend: true });
+    }
+  },
+
+  toggleFreeRideGradeSim: () => {
+    get().setFreeRideGradeSimEnabled(!get().freeRideGradeSimEnabled);
   },
 
   adjustFreeRideWatts: (deltaWatts) => {
     const state = get();
-    const clamped = clampFreeRideCenterWatts(
+    if (state.freeRideGradeSimEnabled) {
+      const nextOffset = Math.max(-150, Math.min(150, state.freeRideOffsetWatts + deltaWatts));
+      const targetWatts = computeGradeSimTargetWatts(state.freeRideGrade, state.ftp, nextOffset);
+      set({
+        freeRideOffsetWatts: nextOffset,
+        freeRideTargetWatts: targetWatts,
+      });
+      if (state.runState === 'running') {
+        dispatchTrainerControl({ desiredErgWatts: targetWatts, dtSec: 0, forceSend: true });
+      }
+      return;
+    }
+    const stepped = stepFreeRideWatts(
       state.freeRideZone,
       state.ftp,
-      state.freeRideOffsetWatts + deltaWatts
+      state.freeRideOffsetWatts,
+      deltaWatts
     );
     const targetWatts = computeFreeRideTargetWatts(
-      state.freeRideZone,
+      stepped.zone,
       state.ftp,
-      clamped.clampedOffsetWatts,
+      stepped.offsetWatts,
       state.freeRideGrade
     );
     set({
-      freeRideOffsetWatts: clamped.clampedOffsetWatts,
+      freeRideZone: stepped.zone,
+      freeRideOffsetWatts: stepped.offsetWatts,
       freeRideTargetWatts: targetWatts,
     });
     if (state.runState === 'running') {
-      void ensureDeviceManager().sendErgTarget(targetWatts);
+      dispatchTrainerControl({ desiredErgWatts: targetWatts, dtSec: 0, forceSend: true });
     }
   },
 
   resetFreeRideOffset: () => {
     const state = get();
-    const targetWatts = computeFreeRideTargetWatts(
-      state.freeRideZone,
-      state.ftp,
-      0,
-      state.freeRideGrade
-    );
+    const targetWatts = resolveFreeRideTargetWatts({
+      gradeSimEnabled: state.freeRideGradeSimEnabled,
+      zone: state.freeRideZone,
+      ftp: state.ftp,
+      offsetWatts: 0,
+      grade: state.freeRideGrade,
+    });
     set({
       freeRideOffsetWatts: 0,
       freeRideTargetWatts: targetWatts,
     });
     if (state.runState === 'running') {
-      void ensureDeviceManager().sendErgTarget(targetWatts);
+      dispatchTrainerControl({ desiredErgWatts: targetWatts, dtSec: 0, forceSend: true });
     }
   },
 
@@ -1855,7 +2365,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         await dm.connectAllSimulated();
       }
       await dm.startTrainer();
-      await dm.sendErgTarget(ergTarget);
+      dispatchTrainerControl({ desiredErgWatts: ergTarget, dtSec: 0, forceSend: true });
     };
     void beginTrainer();
     void wakeLockController.request();
@@ -2012,8 +2522,16 @@ export const useAppStore = create<AppState>((set, get) => ({
       state.rideMode === 'freeride'
         ? computeFreeRideTargetWatts(state.freeRideZone, state.ftp, 0, nextGrade)
         : state.freeRideTargetWatts;
+    ergController.reset(snap?.targetWatts ?? 0);
+    powerMatchController.reset();
+    lastDispatchedErgWatts = null;
+    lastDispatchedGradePct = null;
     set({
       runState: 'idle',
+      trainerControlMode: 'erg',
+      ergSpiralEasingActive: false,
+      ergSoftRampActive: false,
+      powerMatchOffsetWatts: 0,
       autoPaused: false,
       zeroPedalSec: 0,
       elapsedSec: 0,
@@ -2037,30 +2555,59 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  setFtp: (rawFtp) => {
-    const snap = workoutEngine.setFtp(rawFtp);
-    const nextFtp = workoutEngine.getFtp();
-    rideRecorder.updateMeta(nextFtp);
+  extendCurrentStep: (extraSec) => {
     const state = get();
+    if (state.rideMode !== 'workout') return;
+    const res = workoutEngine.extendCurrentStep(extraSec);
+    if (!res) return;
+    set({
+      activeWorkout: res.workout,
+      activeSnapshot: res.snapshot,
+    });
+  },
+
+  setFtp: (rawFtp) => {
+    const state = get();
+    const nextFtp = Math.max(80, Math.min(600, Math.round(rawFtp)));
+    let activeWorkout = state.activeWorkout;
+    let snap: ActiveStepSnapshot | null;
+
+    // Keep FTP Ramp Test steps locked to exact 100W, 120W, 140W... if FTP changes before start
+    if (isFtpRampTestWorkout(state.activeWorkout.id) && state.runState === 'idle') {
+      activeWorkout = buildFtpRampTestWorkout(nextFtp);
+      snap = workoutEngine.loadWorkout(activeWorkout, {
+        ftp: nextFtp,
+        intensityOffsetPct: 0,
+      });
+    } else {
+      snap = workoutEngine.setFtp(nextFtp);
+    }
+
+    rideRecorder.updateMeta(nextFtp);
     const clampedFreeRide = clampFreeRideCenterWatts(
       state.freeRideZone,
       nextFtp,
       state.freeRideOffsetWatts
     );
-    const nextFreeRideTarget = computeFreeRideTargetWatts(
-      state.freeRideZone,
-      nextFtp,
-      clampedFreeRide.clampedOffsetWatts,
-      state.freeRideGrade
-    );
+    const nextOffset = state.freeRideGradeSimEnabled
+      ? state.freeRideOffsetWatts
+      : clampedFreeRide.clampedOffsetWatts;
+    const nextFreeRideTarget = resolveFreeRideTargetWatts({
+      gradeSimEnabled: state.freeRideGradeSimEnabled,
+      zone: state.freeRideZone,
+      ftp: nextFtp,
+      offsetWatts: nextOffset,
+      grade: state.freeRideGrade,
+    });
     set({
       ftp: nextFtp,
+      activeWorkout,
       activeSnapshot: snap,
-      freeRideOffsetWatts: clampedFreeRide.clampedOffsetWatts,
+      freeRideOffsetWatts: nextOffset,
       freeRideTargetWatts: nextFreeRideTarget,
     });
     if (state.rideMode === 'freeride' && state.runState === 'running') {
-      void ensureDeviceManager().sendErgTarget(nextFreeRideTarget);
+      dispatchTrainerControl({ desiredErgWatts: nextFreeRideTarget, dtSec: 0, forceSend: true });
     }
     persistFromStore();
   },
@@ -2076,6 +2623,106 @@ export const useAppStore = create<AppState>((set, get) => ({
   resetIntensityOffset: () => {
     const snap = workoutEngine.setIntensityOffset(0);
     set({ intensityOffsetPct: 0, activeSnapshot: snap });
+  },
+
+  setTrainerControlMode: (mode) => {
+    const state = get();
+    if (state.trainerControlMode === mode) return;
+    set({
+      trainerControlMode: mode,
+      ...(mode === 'resistance' ? { ergSpiralEasingActive: false, ergSoftRampActive: false } : {}),
+    });
+    if (state.rideMode === 'workout' && state.runState === 'running') {
+      const target = state.activeSnapshot?.targetWatts ?? 150;
+      if (mode === 'erg') {
+        ergController.reset(target);
+      }
+      dispatchTrainerControl({ desiredErgWatts: target, dtSec: 0, forceSend: true });
+    }
+  },
+
+  toggleTrainerControlMode: () => {
+    const next = get().trainerControlMode === 'erg' ? 'resistance' : 'erg';
+    get().setTrainerControlMode(next);
+  },
+
+  setResistanceLevel: (pct) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    const state = get();
+    set({ resistanceLevelPct: clamped });
+    if (
+      state.rideMode === 'workout' &&
+      state.trainerControlMode === 'resistance' &&
+      state.runState === 'running'
+    ) {
+      dispatchTrainerControl({
+        desiredErgWatts: state.activeSnapshot?.targetWatts ?? 150,
+        dtSec: 0,
+        forceSend: true,
+      });
+    }
+  },
+
+  adjustResistanceLevel: (deltaPct) => {
+    get().setResistanceLevel(get().resistanceLevelPct + deltaPct);
+  },
+
+  setTrainerDifficultyPct: (pct) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    const state = get();
+    set({ trainerDifficultyPct: clamped });
+    persistFromStore();
+    if (
+      state.rideMode === 'freeride' &&
+      state.freeRideGradeSimEnabled &&
+      state.runState === 'running'
+    ) {
+      dispatchTrainerControl({
+        desiredErgWatts: state.freeRideTargetWatts,
+        dtSec: 0,
+        forceSend: true,
+      });
+    }
+  },
+
+  setErgSpiralProtectionEnabled: (ergSpiralProtectionEnabled) => {
+    set({
+      ergSpiralProtectionEnabled,
+      ...(ergSpiralProtectionEnabled ? {} : { ergSpiralEasingActive: false }),
+    });
+    persistFromStore();
+  },
+
+  setErgSoftRampEnabled: (ergSoftRampEnabled) => {
+    set({
+      ergSoftRampEnabled,
+      ...(ergSoftRampEnabled ? {} : { ergSoftRampActive: false }),
+    });
+    persistFromStore();
+  },
+
+  setPowerMatchEnabled: (powerMatchEnabled) => {
+    if (!powerMatchEnabled) {
+      powerMatchController.reset();
+    }
+    set({
+      powerMatchEnabled,
+      ...(powerMatchEnabled ? {} : { powerMatchOffsetWatts: 0 }),
+    });
+    persistFromStore();
+    const state = get();
+    if (state.runState === 'running') {
+      const target =
+        state.rideMode === 'freeride'
+          ? state.freeRideTargetWatts
+          : state.activeSnapshot?.targetWatts ?? 150;
+      dispatchTrainerControl({ desiredErgWatts: target, dtSec: 0, forceSend: true });
+    }
+  },
+
+  setIntervalBeepsEnabled: (intervalBeepsEnabled) => {
+    set({ intervalBeepsEnabled });
+    persistFromStore();
   },
 
   setSceneryTheme: (sceneryTheme) => {
@@ -2155,6 +2802,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       customGpsRouteClosed: state.customGpsRouteClosed,
       importedGpxName: state.importedGpxName,
       importedGpxPoints: state.importedGpxPoints,
+      importedGpxElevationsM: state.importedGpxElevationsM,
       importedGpxDistanceKm: state.importedGpxDistanceKm,
       importedGpxClosed: state.importedGpxClosed,
       importedGpxOriginLat: state.importedGpxOriginLat,
@@ -2163,7 +2811,26 @@ export const useAppStore = create<AppState>((set, get) => ({
       workoutDurationSec: state.activeWorkout.totalDuration,
     });
     rideRecorder.setGpsRoute(activeGpsRoute);
-    set({ gpsRoutePreset, activeGpsRoute });
+    const nextGrade =
+      state.rideMode === 'freeride'
+        ? resolveFreeRideGrade(activeGpsRoute, state.freeRideTerrain, state.rideDistanceM)
+        : state.freeRideGrade;
+    const nextTarget =
+      state.rideMode === 'freeride'
+        ? resolveFreeRideTargetWatts({
+            gradeSimEnabled: state.freeRideGradeSimEnabled,
+            zone: state.freeRideZone,
+            ftp: state.ftp,
+            offsetWatts: state.freeRideOffsetWatts,
+            grade: nextGrade,
+          })
+        : state.freeRideTargetWatts;
+    set({
+      gpsRoutePreset,
+      activeGpsRoute,
+      freeRideGrade: nextGrade,
+      freeRideTargetWatts: nextTarget,
+    });
     persistFromStore();
   },
 
@@ -2178,6 +2845,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       customGpsRouteClosed: state.customGpsRouteClosed,
       importedGpxName: state.importedGpxName,
       importedGpxPoints: state.importedGpxPoints,
+      importedGpxElevationsM: state.importedGpxElevationsM,
       importedGpxDistanceKm: state.importedGpxDistanceKm,
       importedGpxClosed: state.importedGpxClosed,
       importedGpxOriginLat: state.importedGpxOriginLat,
@@ -2202,6 +2870,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       customGpsRouteClosed: closedLoop,
       importedGpxName: state.importedGpxName,
       importedGpxPoints: state.importedGpxPoints,
+      importedGpxElevationsM: state.importedGpxElevationsM,
       importedGpxDistanceKm: state.importedGpxDistanceKm,
       importedGpxClosed: state.importedGpxClosed,
       importedGpxOriginLat: state.importedGpxOriginLat,
@@ -2224,6 +2893,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     const state = get();
     const cleanName = (track.name || 'Imported GPX / TCX Route').trim().slice(0, 80);
     const cleanPoints = track.points.slice(0, 600);
+    const cleanEles =
+      Array.isArray(track.elevationsM) && track.elevationsM.length === track.points.length
+        ? track.elevationsM.slice(0, 600)
+        : null;
     const cleanDistanceKm = Math.max(0.5, Math.min(1000, track.distanceKm));
     const activeGpsRoute = compileActiveRouteFromConfig({
       gpsRoutePreset: 'custom-gpx',
@@ -2233,6 +2906,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       customGpsRouteClosed: state.customGpsRouteClosed,
       importedGpxName: cleanName,
       importedGpxPoints: cleanPoints,
+      importedGpxElevationsM: cleanEles,
       importedGpxDistanceKm: cleanDistanceKm,
       importedGpxClosed: track.closedLoop,
       importedGpxOriginLat: track.originLat,
@@ -2245,6 +2919,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       gpsRoutePreset: 'custom-gpx',
       importedGpxName: cleanName,
       importedGpxPoints: cleanPoints,
+      importedGpxElevationsM: cleanEles,
       importedGpxDistanceKm: cleanDistanceKm,
       importedGpxClosed: track.closedLoop,
       importedGpxOriginLat: track.originLat,
@@ -2333,6 +3008,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     persistFromStore();
   },
 
+  toggleControlsBarMinimized: () => {
+    set((s) => ({ controlsBarMinimized: !s.controlsBarMinimized }));
+  },
+
   setAutoPauseEnabled: (autoPauseEnabled) => {
     set({ autoPauseEnabled, zeroPedalSec: 0 });
     persistFromStore();
@@ -2395,14 +3074,17 @@ export const useAppStore = create<AppState>((set, get) => ({
         await dm.startTrainer();
         const target =
           s.rideMode === 'freeride' ? s.freeRideTargetWatts : s.activeSnapshot.targetWatts;
-        await dm.sendErgTarget(target);
+        dispatchTrainerControl({ desiredErgWatts: target, dtSec: 0, forceSend: true });
       }
     } else {
       await dm.disconnectAll();
       liveTelemetryBuffer.clearAll();
+      powerMatchController.reset();
       set({
         instantPower: 0,
         power3sAvg: 0,
+        externalPowerWatts: 0,
+        powerMatchOffsetWatts: 0,
         cadence: 0,
         cadenceSensorRpm: 0,
         cadenceTimestampMs: 0,
@@ -2421,12 +3103,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       await dm.startTrainer();
       const target =
         s.rideMode === 'freeride' ? s.freeRideTargetWatts : s.activeSnapshot.targetWatts;
-      await dm.sendErgTarget(target);
+      dispatchTrainerControl({ desiredErgWatts: target, dtSec: 0, forceSend: true });
     } else if (s.runState === 'paused' && s.autoPaused) {
       await dm.startTrainer();
       const target =
         s.rideMode === 'freeride' ? s.freeRideTargetWatts : s.activeSnapshot?.targetWatts ?? 150;
-      await dm.sendErgTarget(target);
+      dispatchTrainerControl({ desiredErgWatts: target, dtSec: 0, forceSend: true });
     }
   },
 
@@ -2441,17 +3123,17 @@ export const useAppStore = create<AppState>((set, get) => ({
       await dm.startTrainer();
       const target =
         s.rideMode === 'freeride' ? s.freeRideTargetWatts : s.activeSnapshot.targetWatts;
-      await dm.sendErgTarget(target);
+      dispatchTrainerControl({ desiredErgWatts: target, dtSec: 0, forceSend: true });
     }
   },
 
   disconnectTrainer: async () => {
     await ensureDeviceManager().getTrainer().disconnect();
     const dedicatedCadenceConnected = get().cadenceStatus.status === 'connected';
-    liveTelemetryBuffer.clearTrainer(dedicatedCadenceConnected);
+    const externalPowerConnected = get().powerMeterStatus.status === 'connected';
+    liveTelemetryBuffer.clearTrainer(dedicatedCadenceConnected, externalPowerConnected);
     set({
-      instantPower: 0,
-      power3sAvg: 0,
+      ...(externalPowerConnected ? {} : { instantPower: 0, power3sAvg: 0 }),
       speedKmh: 0,
       ...(dedicatedCadenceConnected ? {} : { cadence: 0, cadenceTimestampMs: 0 }),
     });
@@ -2485,6 +3167,23 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
+  connectBlePowerMeter: async () => {
+    await ensureDeviceManager().connectBlePowerMeter();
+  },
+
+  disconnectPowerMeter: async () => {
+    await ensureDeviceManager().disconnectPowerMeter();
+    const s = get();
+    const trainerConnected = s.trainerStatus.status === 'connected';
+    liveTelemetryBuffer.clearExternalPower(trainerConnected, s.trainerStatus.isSimulated);
+    powerMatchController.reset();
+    set({
+      externalPowerWatts: 0,
+      powerMatchOffsetWatts: 0,
+      ...(trainerConnected ? {} : { instantPower: 0, power3sAvg: 0 }),
+    });
+  },
+
   reconnectLastDevices: async () => {
     const dm = ensureDeviceManager();
     set({ reconnectingLastDevices: true });
@@ -2498,7 +3197,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           await dm.startTrainer();
           const target =
             s.rideMode === 'freeride' ? s.freeRideTargetWatts : s.activeSnapshot.targetWatts;
-          await dm.sendErgTarget(target);
+          dispatchTrainerControl({ desiredErgWatts: target, dtSec: 0, forceSend: true });
         }
       }
     } finally {

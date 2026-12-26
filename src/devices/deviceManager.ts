@@ -14,6 +14,9 @@ import {
   HeartRateDevice,
   HeartRateStatusSnapshot,
   HeartRateTelemetry,
+  PowerMeterDevice,
+  PowerMeterStatusSnapshot,
+  PowerMeterTelemetry,
   SavedDeviceRecord,
   TrainerDevice,
   TrainerStatusSnapshot,
@@ -24,6 +27,7 @@ import {
   isSilentBleReconnectSupported,
   WebBluetoothCadenceDevice,
   WebBluetoothHeartRateDevice,
+  WebBluetoothPowerMeterDevice,
   WebBluetoothTrainerDevice,
 } from './webBluetoothDevices';
 
@@ -34,6 +38,8 @@ export interface DeviceManagerCallbacks {
   onHeartRateStatus: (status: HeartRateStatusSnapshot) => void;
   onCadenceTelemetry: (data: CadenceTelemetry) => void;
   onCadenceStatus: (status: CadenceStatusSnapshot) => void;
+  onPowerMeterTelemetry?: (data: PowerMeterTelemetry) => void;
+  onPowerMeterStatus?: (status: PowerMeterStatusSnapshot) => void;
   onSavedDevicesChange?: (devices: SavedDeviceRecord[]) => void;
   getFtp: () => number;
   getRecoveryErgState?: () => { isRunning: boolean; targetWatts: number | null };
@@ -41,9 +47,10 @@ export interface DeviceManagerCallbacks {
 
 /**
  * Central device coordinator. All UI and workout engine calls go through this
- * manager and the TrainerDevice / HeartRateDevice / CadenceDevice interfaces.
+ * manager and the TrainerDevice / HeartRateDevice / CadenceDevice / PowerMeterDevice interfaces.
  * Supports simulated devices as well as real Web Bluetooth FTMS trainers,
- * BLE Heart Rate Monitors (0x180D), and BLE Cadence Sensors (CSC 0x1816 / CP 0x1818),
+ * BLE Heart Rate Monitors (0x180D), BLE Cadence Sensors (CSC 0x1816 / CP 0x1818),
+ * and External BLE Power Meters (0x1818 for PowerMatch),
  * plus remembered device persistence and silent/manual auto-reconnection.
  */
 export class DeviceManager {
@@ -51,16 +58,19 @@ export class DeviceManager {
   private trainer: TrainerDevice;
   private hrMonitor: HeartRateDevice;
   private cadenceSensor: CadenceDevice;
+  private powerMeter: PowerMeterDevice;
 
   private simTrainer: SimulatedTrainer;
   private simHr: SimulatedHeartRate;
   private bleTrainer: WebBluetoothTrainerDevice;
   private bleHr: WebBluetoothHeartRateDevice;
   private bleCadence: WebBluetoothCadenceDevice;
+  private blePowerMeter: WebBluetoothPowerMeterDevice;
 
   private trainerUnsubs: Array<() => void> = [];
   private hrUnsubs: Array<() => void> = [];
   private cadenceUnsubs: Array<() => void> = [];
+  private powerMeterUnsubs: Array<() => void> = [];
   private trainerReconnectUnsub: (() => void) | null = null;
 
   private savedDevices: SavedDeviceRecord[] = [];
@@ -80,6 +90,7 @@ export class DeviceManager {
     this.bleTrainer = new WebBluetoothTrainerDevice();
     this.bleHr = new WebBluetoothHeartRateDevice();
     this.bleCadence = new WebBluetoothCadenceDevice();
+    this.blePowerMeter = new WebBluetoothPowerMeterDevice();
 
     this.trainerReconnectUnsub = this.bleTrainer.onReconnected(() => {
       void this.handleBleTrainerReconnected();
@@ -88,10 +99,12 @@ export class DeviceManager {
     this.trainer = this.simTrainer;
     this.hrMonitor = this.simHr;
     this.cadenceSensor = this.bleCadence;
+    this.powerMeter = this.blePowerMeter;
 
     this.bindTrainer(this.trainer);
     this.bindHeartRate(this.hrMonitor);
     this.bindCadence(this.cadenceSensor);
+    this.bindPowerMeter(this.powerMeter);
     this.callbacks.onSavedDevicesChange?.(this.getSavedDevices());
   }
 
@@ -105,9 +118,17 @@ export class DeviceManager {
 
   private rememberDevice(role: SavedDeviceRole, id: string | null, name: string | null): void {
     if (!id) return;
+    const fallbackName =
+      role === 'trainer'
+        ? 'FTMS Smart Trainer'
+        : role === 'hr'
+          ? 'BLE Heart Rate Monitor'
+          : role === 'power'
+            ? 'BLE Power Meter'
+            : 'BLE Cadence Sensor';
     const record: SavedDeviceRecord = {
       id,
-      name: name || (role === 'trainer' ? 'FTMS Smart Trainer' : role === 'hr' ? 'BLE Heart Rate Monitor' : 'BLE Cadence Sensor'),
+      name: name || fallbackName,
       lastConnectedAt: Date.now(),
       role,
     };
@@ -143,6 +164,15 @@ export class DeviceManager {
     this.callbacks.onCadenceStatus(device.getStatus());
   }
 
+  private bindPowerMeter(device: PowerMeterDevice): void {
+    this.powerMeterUnsubs.forEach((fn) => fn());
+    this.powerMeterUnsubs = [
+      device.onTelemetry((data) => this.callbacks.onPowerMeterTelemetry?.(data)),
+      device.onStatusChange((status) => this.callbacks.onPowerMeterStatus?.(status)),
+    ];
+    this.callbacks.onPowerMeterStatus?.(device.getStatus());
+  }
+
   getTrainer(): TrainerDevice {
     return this.trainer;
   }
@@ -153,6 +183,10 @@ export class DeviceManager {
 
   getCadenceSensor(): CadenceDevice {
     return this.cadenceSensor;
+  }
+
+  getPowerMeter(): PowerMeterDevice {
+    return this.powerMeter;
   }
 
   getSavedDevices(): SavedDeviceRecord[] {
@@ -173,8 +207,13 @@ export class DeviceManager {
    * Startup silent auto-reconnect using navigator.bluetooth.getDevices() + watchAdvertisements().
    * Only connects devices the user previously paired and remembered in localStorage.
    */
-  async attemptSilentAutoReconnect(): Promise<{ trainer: boolean; hr: boolean; cadence: boolean }> {
-    const result = { trainer: false, hr: false, cadence: false };
+  async attemptSilentAutoReconnect(): Promise<{
+    trainer: boolean;
+    hr: boolean;
+    cadence: boolean;
+    power: boolean;
+  }> {
+    const result = { trainer: false, hr: false, cadence: false, power: false };
     if (this.savedDevices.length === 0 || !isSilentBleReconnectSupported()) {
       return result;
     }
@@ -186,6 +225,7 @@ export class DeviceManager {
     const savedTrainer = this.savedDevices.find((d) => d.role === 'trainer');
     const savedHr = this.savedDevices.find((d) => d.role === 'hr');
     const savedCadence = this.savedDevices.find((d) => d.role === 'cadence');
+    const savedPower = this.savedDevices.find((d) => d.role === 'power');
 
     const tasks: Array<Promise<void>> = [];
 
@@ -239,6 +279,19 @@ export class DeviceManager {
       );
     }
 
+    if (savedPower && byId.has(savedPower.id)) {
+      const bleDev = byId.get(savedPower.id)!;
+      tasks.push(
+        (async () => {
+          const ok = await this.blePowerMeter.connectExistingDevice(bleDev, true);
+          if (ok) {
+            this.rememberDevice('power', bleDev.id, bleDev.name || savedPower.name);
+            result.power = true;
+          }
+        })()
+      );
+    }
+
     await Promise.all(tasks);
     return result;
   }
@@ -248,11 +301,17 @@ export class DeviceManager {
    * Uses silent getDevices() when available; falls back to BLE device chooser for any
    * remembered device role not yet connected when getDevices() is unavailable.
    */
-  async reconnectLastDevices(): Promise<{ trainer: boolean; hr: boolean; cadence: boolean }> {
+  async reconnectLastDevices(): Promise<{
+    trainer: boolean;
+    hr: boolean;
+    cadence: boolean;
+    power: boolean;
+  }> {
     const result = await this.attemptSilentAutoReconnect();
     const savedTrainer = this.savedDevices.find((d) => d.role === 'trainer');
     const savedHr = this.savedDevices.find((d) => d.role === 'hr');
     const savedCadence = this.savedDevices.find((d) => d.role === 'cadence');
+    const savedPower = this.savedDevices.find((d) => d.role === 'power');
 
     if (savedTrainer && !result.trainer && this.bleTrainer.getStatus().status !== 'connected') {
       result.trainer = await this.connectBleTrainer();
@@ -262,6 +321,9 @@ export class DeviceManager {
     }
     if (savedCadence && !result.cadence && this.bleCadence.getStatus().status !== 'connected') {
       result.cadence = await this.connectBleCadence();
+    }
+    if (savedPower && !result.power && this.blePowerMeter.getStatus().status !== 'connected') {
+      result.power = await this.connectBlePowerMeter();
     }
 
     return result;
@@ -327,12 +389,27 @@ export class DeviceManager {
     await this.cadenceSensor.disconnect();
   }
 
+  async connectBlePowerMeter(): Promise<boolean> {
+    await this.blePowerMeter.connect();
+    const st = this.blePowerMeter.getStatus();
+    if (st.status === 'connected') {
+      this.rememberDevice('power', st.deviceId, st.deviceName);
+      return true;
+    }
+    return false;
+  }
+
+  async disconnectPowerMeter(): Promise<void> {
+    await this.powerMeter.disconnect();
+  }
+
   async disconnectAll(): Promise<void> {
     this.trainerSessionActive = false;
     await Promise.all([
       this.trainer.disconnect(),
       this.hrMonitor.disconnect(),
       this.cadenceSensor.disconnect(),
+      this.powerMeter.disconnect(),
     ]);
   }
 
@@ -346,6 +423,19 @@ export class DeviceManager {
       const startMs = stepChangedAtMs ?? Date.now();
       await this.trainer.setTargetPower(this.lastErgTargetWatts);
       this.lastErgWriteLatencyMs = Math.max(0, Date.now() - startMs);
+    }
+  }
+
+  async sendTrainerResistance(resistancePct: number): Promise<void> {
+    const clamped = Math.max(0, Math.min(100, Math.round(resistancePct)));
+    if (this.trainer.getStatus().status === 'connected') {
+      await this.trainer.setTargetResistance(clamped);
+    }
+  }
+
+  async sendTrainerGradeSim(gradePct: number): Promise<void> {
+    if (this.trainer.getStatus().status === 'connected') {
+      await this.trainer.setSimulationParameters(gradePct);
     }
   }
 
@@ -375,15 +465,18 @@ export class DeviceManager {
     this.trainerUnsubs.forEach((fn) => fn());
     this.hrUnsubs.forEach((fn) => fn());
     this.cadenceUnsubs.forEach((fn) => fn());
+    this.powerMeterUnsubs.forEach((fn) => fn());
     this.trainerReconnectUnsub?.();
     this.trainerUnsubs = [];
     this.hrUnsubs = [];
     this.cadenceUnsubs = [];
+    this.powerMeterUnsubs = [];
     this.trainerReconnectUnsub = null;
     this.simTrainer.dispose();
     this.simHr.dispose();
     this.bleTrainer.dispose();
     this.bleHr.dispose();
     this.bleCadence.dispose();
+    this.blePowerMeter.dispose();
   }
 }

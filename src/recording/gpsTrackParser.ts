@@ -17,6 +17,8 @@ export interface ParsedGpsTrack {
   format: GpsTrackFormat;
   name: string;
   points: NormalizedPoint[];
+  /** Per-point altitude in meters aligned 1:1 with `points` (null if source file has no elevation tags). */
+  elevationsM: number[] | null;
   /** Authentic real-world track length in kilometers */
   distanceKm: number;
   /** True when end returns near start (closed loop circuit) */
@@ -40,6 +42,7 @@ interface RawLatLonPoint {
 interface PlanarPoint {
   eastM: number;
   northM: number;
+  ele: number | null;
 }
 
 const METERS_PER_DEG_LAT = 111320;
@@ -175,7 +178,14 @@ function perpendicularDistanceM(p: PlanarPoint, a: PlanarPoint, b: PlanarPoint):
   const t = Math.max(0, Math.min(1, ((p.eastM - a.eastM) * dx + (p.northM - a.northM) * dy) / lenSq));
   const projX = a.eastM + t * dx;
   const projY = a.northM + t * dy;
-  return Math.hypot(p.eastM - projX, p.northM - projY);
+  let dist = Math.hypot(p.eastM - projX, p.northM - projY);
+  // Weight vertical elevation error so climb summits and grade transitions are preserved
+  if (p.ele !== null && a.ele !== null && b.ele !== null) {
+    const projEle = a.ele + t * (b.ele - a.ele);
+    const eleErr = Math.abs(p.ele - projEle) * 5.0;
+    if (eleErr > dist) dist = eleErr;
+  }
+  return dist;
 }
 
 /**
@@ -326,7 +336,7 @@ export function parseGpsTrackXml(rawXml: string, fileName?: string): ParsedGpsTr
     const northM = (raw.lat - originLat) * METERS_PER_DEG_LAT;
 
     if (planar.length === 0) {
-      planar.push({ eastM, northM });
+      planar.push({ eastM, northM, ele: raw.ele });
       prevEle = raw.ele;
       continue;
     }
@@ -336,7 +346,7 @@ export function parseGpsTrackXml(rawXml: string, fileName?: string): ParsedGpsTr
     const isLast = i === parsed.points.length - 1;
 
     if (segM >= 2.5 || (isLast && segM >= 0.25)) {
-      planar.push({ eastM, northM });
+      planar.push({ eastM, northM, ele: raw.ele ?? prevEle });
       totalDistM += segM;
       if (raw.ele !== null && prevEle !== null) {
         const dEle = raw.ele - prevEle;
@@ -379,6 +389,32 @@ export function parseGpsTrackXml(rawXml: string, fileName?: string): ParsedGpsTr
     y: Number(((p.northM - minN + offsetY) / span).toFixed(5)),
   }));
 
+  // Build aligned per-point elevation array when the track includes valid altitude samples
+  let firstValidEle: number | null = null;
+  for (let i = 0; i < simplified.length; i++) {
+    if (simplified[i].ele !== null) {
+      firstValidEle = simplified[i].ele;
+      break;
+    }
+  }
+  let elevationsM: number[] | null = null;
+  if (firstValidEle !== null) {
+    let lastEle = firstValidEle;
+    let minEle = Infinity;
+    let maxEle = -Infinity;
+    const rawEles: number[] = simplified.map((p) => {
+      const val = p.ele !== null ? p.ele : lastEle;
+      lastEle = val;
+      if (val < minEle) minEle = val;
+      if (val > maxEle) maxEle = val;
+      return Number(val.toFixed(1));
+    });
+    // Only flag real elevation when there is meaningful vertical relief (> 2m)
+    if (maxEle - minEle > 2) {
+      elevationsM = rawEles;
+    }
+  }
+
   const fallbackName = stripFileExtension(fileName) || `Imported ${format.toUpperCase()} Route`;
   const cleanName = (parsed.name || fallbackName).replace(/\s+/g, ' ').trim().slice(0, 64);
 
@@ -386,6 +422,7 @@ export function parseGpsTrackXml(rawXml: string, fileName?: string): ParsedGpsTr
     format,
     name: cleanName || fallbackName,
     points: normalized,
+    elevationsM,
     distanceKm: Math.round((totalDistM / 1000) * 100) / 100,
     closedLoop,
     originLat: Number(originLat.toFixed(6)),

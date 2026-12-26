@@ -185,6 +185,16 @@ export function SettingsModal() {
   const setAutoPauseEnabled = useAppStore((s) => s.setAutoPauseEnabled);
   const cadenceMatchingEnabled = useAppStore((s) => s.cadenceMatchingEnabled);
   const setCadenceMatchingEnabled = useAppStore((s) => s.setCadenceMatchingEnabled);
+  const trainerDifficultyPct = useAppStore((s) => s.trainerDifficultyPct);
+  const setTrainerDifficultyPct = useAppStore((s) => s.setTrainerDifficultyPct);
+  const ergSpiralProtectionEnabled = useAppStore((s) => s.ergSpiralProtectionEnabled);
+  const setErgSpiralProtectionEnabled = useAppStore((s) => s.setErgSpiralProtectionEnabled);
+  const ergSoftRampEnabled = useAppStore((s) => s.ergSoftRampEnabled);
+  const setErgSoftRampEnabled = useAppStore((s) => s.setErgSoftRampEnabled);
+  const powerMatchEnabled = useAppStore((s) => s.powerMatchEnabled);
+  const setPowerMatchEnabled = useAppStore((s) => s.setPowerMatchEnabled);
+  const intervalBeepsEnabled = useAppStore((s) => s.intervalBeepsEnabled);
+  const setIntervalBeepsEnabled = useAppStore((s) => s.setIntervalBeepsEnabled);
   const audioEnabled = useAppStore((s) => s.audioEnabled);
   const setAudioEnabled = useAppStore((s) => s.setAudioEnabled);
   const audioMuted = useAppStore((s) => s.audioMuted);
@@ -242,6 +252,7 @@ export function SettingsModal() {
       setImportedGpxRoute({
         name: parsed.name,
         points: parsed.points,
+        elevationsM: parsed.elevationsM,
         distanceKm: parsed.distanceKm,
         closedLoop: parsed.closedLoop,
         originLat: parsed.originLat,
@@ -249,9 +260,9 @@ export function SettingsModal() {
       });
       setActiveRouteCategory('real-world');
       const loopLabel = parsed.closedLoop ? 'Closed Loop' : 'Out & Back';
-      const elevLabel = parsed.elevationGainM > 0 ? ` · +${parsed.elevationGainM} m` : '';
+      const elevLabel = parsed.elevationGainM > 0 ? ` · +${parsed.elevationGainM} m climbs` : '';
       setUploadStatus(
-        `Imported ${parsed.format.toUpperCase()} "${parsed.name}" (${parsed.distanceKm.toFixed(2)} km · ${loopLabel}${elevLabel} · ${parsed.points.length} simplified waypoints from ${parsed.rawPointCount} GPS points)`
+        `Imported ${parsed.format.toUpperCase()} "${parsed.name}" (${parsed.distanceKm.toFixed(2)} km · ${loopLabel}${elevLabel} · ${parsed.points.length} waypoints)`
       );
     } catch (err) {
       setUploadStatus(null);
@@ -395,6 +406,144 @@ export function SettingsModal() {
               <span className="text-sm text-slate-300 ml-1">
                 Watts (persisted locally · updates all step targets immediately)
               </span>
+            </div>
+          </section>
+
+          {/* Live Smart Trainer Control */}
+          <section className="space-y-2.5" data-testid="settings-trainer-control-section">
+            <h3 className="font-display text-xs font-bold tracking-[0.16em] text-amber-300 uppercase flex items-center gap-2">
+              <Zap className="w-4 h-4" />
+              Live Smart Trainer Control
+            </h3>
+
+            <div className="rounded-lg bg-[#0a0820] border border-amber-400/35 p-3.5 space-y-3">
+              {/* Trainer Difficulty Slider (0-100%) for FTMS Grade Sim (0x11) */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <label htmlFor="slider-trainer-difficulty" className="font-semibold text-white">
+                    Trainer Difficulty (Free Ride Grade Sim · FTMS 0x11)
+                  </label>
+                  <span
+                    className="font-display font-bold tabular-nums text-amber-300"
+                    data-testid="readout-trainer-difficulty"
+                  >
+                    {trainerDifficultyPct}%
+                  </span>
+                </div>
+                <input
+                  id="slider-trainer-difficulty"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={trainerDifficultyPct}
+                  onChange={(e) => setTrainerDifficultyPct(Number(e.target.value))}
+                  aria-label="Trainer difficulty percentage"
+                  data-testid="slider-trainer-difficulty"
+                  className="w-full h-2.5 rounded-lg bg-[#161238] accent-amber-400 cursor-pointer"
+                />
+                <p className="text-[11px] text-slate-400 leading-snug">
+                  Scales virtual climb grades sent via native FTMS Simulation Parameters (50% = realistic indoor feel; descents scale at half rate).
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-amber-400/20">
+                {/* ERG Spiral-of-Death Protection */}
+                <div className="flex items-center justify-between gap-2 p-2.5 rounded-md bg-[#070516] border border-cyan-500/25">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white">ERG Spiral Protection</div>
+                    <div className="text-[11px] text-slate-400 leading-tight">
+                      Eases torque if cadence stalls &lt;45 rpm, ramps back smoothly
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={ergSpiralProtectionEnabled}
+                    onClick={() => setErgSpiralProtectionEnabled(!ergSpiralProtectionEnabled)}
+                    data-testid="toggle-erg-spiral"
+                    className={`min-h-[38px] min-w-[60px] px-2.5 rounded-md font-display text-xs font-bold border shrink-0 ${
+                      ergSpiralProtectionEnabled
+                        ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                        : 'bg-[#0a0820] border-slate-600 text-slate-400'
+                    }`}
+                  >
+                    {ergSpiralProtectionEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                {/* Soft Step Power Ramp */}
+                <div className="flex items-center justify-between gap-2 p-2.5 rounded-md bg-[#070516] border border-cyan-500/25">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white">Soft Step Power Ramp</div>
+                    <div className="text-[11px] text-slate-400 leading-tight">
+                      Smooth 2.5s ramp on jumps &ge;35W; instant drop on recovery
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={ergSoftRampEnabled}
+                    onClick={() => setErgSoftRampEnabled(!ergSoftRampEnabled)}
+                    data-testid="toggle-erg-soft-ramp"
+                    className={`min-h-[38px] min-w-[60px] px-2.5 rounded-md font-display text-xs font-bold border shrink-0 ${
+                      ergSoftRampEnabled
+                        ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                        : 'bg-[#0a0820] border-slate-600 text-slate-400'
+                    }`}
+                  >
+                    {ergSoftRampEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                {/* PowerMatch ERG Sync */}
+                <div className="flex items-center justify-between gap-2 p-2.5 rounded-md bg-[#070516] border border-amber-400/25">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white">PowerMatch (External PM)</div>
+                    <div className="text-[11px] text-slate-400 leading-tight">
+                      Closed-loop ERG sync when a BLE power meter is paired
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={powerMatchEnabled}
+                    onClick={() => setPowerMatchEnabled(!powerMatchEnabled)}
+                    data-testid="toggle-powermatch"
+                    className={`min-h-[38px] min-w-[60px] px-2.5 rounded-md font-display text-xs font-bold border shrink-0 ${
+                      powerMatchEnabled
+                        ? 'bg-amber-500/25 border-amber-400 text-amber-100'
+                        : 'bg-[#0a0820] border-slate-600 text-slate-400'
+                    }`}
+                  >
+                    {powerMatchEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                {/* 3-2-1 Interval Countdown Beeps */}
+                <div className="flex items-center justify-between gap-2 p-2.5 rounded-md bg-[#070516] border border-pink-400/25">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white">3-2-1 Interval Beeps</div>
+                    <div className="text-[11px] text-slate-400 leading-tight">
+                      Crisp 3-2-1-GO countdown pips (silenced by the Mute button)
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={intervalBeepsEnabled}
+                    onClick={() => setIntervalBeepsEnabled(!intervalBeepsEnabled)}
+                    data-testid="toggle-interval-beeps"
+                    className={`min-h-[38px] min-w-[60px] px-2.5 rounded-md font-display text-xs font-bold border shrink-0 ${
+                      intervalBeepsEnabled
+                        ? 'bg-pink-500/25 border-pink-400 text-pink-100'
+                        : 'bg-[#0a0820] border-slate-600 text-slate-400'
+                    }`}
+                  >
+                    {intervalBeepsEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+              </div>
             </div>
           </section>
 
@@ -601,64 +750,8 @@ export function SettingsModal() {
             </div>
           </section>
 
-          {/* Scenery Theme */}
+          {/* 3D World Weather Control Panel */}
           <section className="space-y-2.5">
-            <h3 className="font-display text-xs font-bold tracking-[0.16em] text-pink-300 uppercase flex items-center gap-2">
-              <Layers className="w-4 h-4" />
-              3D Scenery Theme
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {SCENERY_OPTIONS.map((opt) => {
-                const active = sceneryTheme === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setSceneryTheme(opt.id)}
-                    className={`min-h-[92px] p-3.5 rounded-lg border-2 text-left transition-colors ${
-                      active
-                        ? 'bg-pink-500/20 border-pink-400 text-white shadow-[0_0_16px_rgba(255,42,157,0.28)]'
-                        : 'bg-[#0a0820] border-slate-700/80 text-slate-300 hover:border-cyan-400/50'
-                    }`}
-                    data-testid={`theme-btn-${opt.id}`}
-                  >
-                    <div className="font-display text-sm font-bold">{opt.title}</div>
-                    <p className="text-xs text-slate-300/85 mt-1 leading-snug">{opt.subtitle}</p>
-                  </button>
-                );
-              })}
-            </div>
-            {/* Seamless Mid-Ride Scenery Auto-Cycle */}
-            <div className="rounded-lg bg-[#0a0820] border border-pink-500/30 p-3.5 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-bold text-white">
-                  <RefreshCw className="w-3.5 h-3.5 text-pink-300" />
-                  Auto-Switch Scenery Mid-Ride
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {SCENERY_CYCLE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => setSceneryCycleMinutes(opt.value)}
-                      data-testid={`scenery-cycle-${opt.value}`}
-                      className={`min-h-[36px] px-2.5 rounded-md font-display text-xs font-bold border transition-colors ${
-                        sceneryCycleMinutes === opt.value
-                          ? 'bg-pink-500/25 border-pink-400 text-white'
-                          : 'bg-[#070516] border-slate-700 text-slate-300 hover:border-cyan-400/50'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <p className="text-[11px] text-slate-400 leading-snug">
-                Seamlessly transitions to the next 3D world through a horizon mist veil without dropping frames.
-              </p>
-            </div>
-
-            {/* 3D World Weather Control Panel */}
             <div
               className="rounded-lg bg-[#0a0820] border border-cyan-500/35 p-3.5 space-y-3"
               data-testid="settings-weather-section"
@@ -778,8 +871,9 @@ export function SettingsModal() {
             </>
           )}
 
-          {/* Dedicated Routes Tab: GPS Art Line-Drawing Route, GPX/TCX & In-Game Corners */}
+          {/* Dedicated Routes Tab: GPS Art Line-Drawing Route, GPX/TCX, In-Game Corners & Scenery World */}
           {activeTab === 'routes' && (
+          <>
           <section className="space-y-3" data-testid="settings-gps-route-section">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-display text-xs font-bold tracking-[0.16em] text-cyan-300 uppercase flex items-center gap-2">
@@ -985,14 +1079,19 @@ export function SettingsModal() {
                     {(activeGpsRoute.totalLengthM / 1000).toFixed(2)} km Official Lap · Repeating Circuit · 30° Banked Hairpins
                   </span>
                 </div>
-              ) : gpsRoutePreset === 'custom-gpx' && activeGpsRoute ? (
+              ) : activeRouteCategory === 'real-world' && activeGpsRoute ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs" data-testid="settings-gpx-summary">
                   <span className="font-semibold text-white">
                     {activeGpsRoute.name}
                   </span>
                   <span className="font-display text-[11px] font-bold text-pink-300 tabular-nums">
                     {(activeGpsRoute.totalLengthM / 1000).toFixed(2)} km ·{' '}
-                    {activeGpsRoute.closedLoop ? 'Closed Loop' : 'Out & Back'} · Authentic GPS Coordinates
+                    {activeGpsRoute.closedLoop ? 'Closed Loop' : 'Out & Back'}
+                    {activeGpsRoute.hasElevation
+                      ? ` · +${activeGpsRoute.elevationGainM} m · ${activeGpsRoute.summits.length} Summit ${
+                          activeGpsRoute.summits.length === 1 ? 'Arch' : 'Arches'
+                        }`
+                      : ' · Authentic GPS Coordinates'}
                   </span>
                 </div>
               ) : null}
@@ -1029,6 +1128,65 @@ export function SettingsModal() {
               </p>
             </div>
           </section>
+
+          {/* 3D Scenery World Selection & Auto-Cycle */}
+          <section className="space-y-2.5 pt-2 border-t border-cyan-500/25" data-testid="routes-scenery-section">
+            <h3 className="font-display text-xs font-bold tracking-[0.16em] text-pink-300 uppercase flex items-center gap-2">
+              <Layers className="w-4 h-4" />
+              3D Scenery World
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {SCENERY_OPTIONS.map((opt) => {
+                const active = sceneryTheme === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setSceneryTheme(opt.id)}
+                    className={`min-h-[92px] p-3.5 rounded-lg border-2 text-left transition-colors ${
+                      active
+                        ? 'bg-pink-500/20 border-pink-400 text-white shadow-[0_0_16px_rgba(255,42,157,0.28)]'
+                        : 'bg-[#0a0820] border-slate-700/80 text-slate-300 hover:border-cyan-400/50'
+                    }`}
+                    data-testid={`theme-btn-${opt.id}`}
+                  >
+                    <div className="font-display text-sm font-bold">{opt.title}</div>
+                    <p className="text-xs text-slate-300/85 mt-1 leading-snug">{opt.subtitle}</p>
+                  </button>
+                );
+              })}
+            </div>
+            {/* Seamless Mid-Ride Scenery Auto-Cycle */}
+            <div className="rounded-lg bg-[#0a0820] border border-pink-500/30 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-white">
+                  <RefreshCw className="w-3.5 h-3.5 text-pink-300" />
+                  Auto-Switch Scenery Mid-Ride
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {SCENERY_CYCLE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setSceneryCycleMinutes(opt.value)}
+                      data-testid={`scenery-cycle-${opt.value}`}
+                      className={`min-h-[36px] px-2.5 rounded-md font-display text-xs font-bold border transition-colors ${
+                        sceneryCycleMinutes === opt.value
+                          ? 'bg-pink-500/25 border-pink-400 text-white'
+                          : 'bg-[#070516] border-slate-700 text-slate-300 hover:border-cyan-400/50'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-400 leading-snug">
+                Seamlessly transitions to the next 3D world through a horizon mist veil without dropping frames.
+              </p>
+            </div>
+          </section>
+          </>
           )}
 
           {activeTab === 'settings' && (
@@ -1496,11 +1654,16 @@ export function SettingsModal() {
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1.5 text-xs text-slate-300">
               <div><strong className="text-cyan-300">Space</strong> · Start / Pause</div>
-              <div><strong className="text-cyan-300">↑ / ↓</strong> · ±1% / Free Ride ±5W</div>
+              <div><strong className="text-cyan-300">↑ / ↓</strong> · ±1% / ±5W / ±5% RES</div>
+              <div><strong className="text-cyan-300">Shift + ↑/↓</strong> · ±5% / ±20W / ±10%</div>
               <div><strong className="text-cyan-300">→ / ←</strong> · Skip / Prev Step</div>
+              <div><strong className="text-cyan-300">E</strong> · ERG↔RES / Grade Sim</div>
+              <div><strong className="text-cyan-300">X</strong> · Extend Step (+1m / +5m)</div>
+              <div><strong className="text-cyan-300">1–7</strong> · Free Ride Zones</div>
+              <div><strong className="text-cyan-300">B</strong> · Toggle 3-2-1 Beeps</div>
               <div><strong className="text-cyan-300">G</strong> · Toggle Graph</div>
               <div><strong className="text-cyan-300">H</strong> · Toggle Holo Cards</div>
-              <div><strong className="text-cyan-300">M</strong> · Mute / Unmute Audio</div>
+              <div><strong className="text-cyan-300">M</strong> · Mute / Unmute Music</div>
               <div><strong className="text-cyan-300">F</strong> · Fullscreen</div>
             </div>
           </section>

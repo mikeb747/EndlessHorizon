@@ -157,6 +157,34 @@ export function clampFreeRideCenterWatts(
 }
 
 /**
+ * Step Free Ride wattage by deltaWatts. If increasing while already at the top
+ * of the current zone (and below Z7), jump to the bottom of the next zone.
+ */
+export function stepFreeRideWatts(
+  zone: ZoneNumber,
+  ftp: number,
+  offsetWatts: number,
+  deltaWatts: number
+): { zone: ZoneNumber; offsetWatts: number; centerWatts: number } {
+  const current = clampFreeRideCenterWatts(zone, ftp, offsetWatts);
+  if (deltaWatts > 0 && current.centerWatts >= current.maxWatts && zone < 7) {
+    const nextZone = (zone + 1) as ZoneNumber;
+    const nextRange = getZoneWattRange(nextZone, ftp);
+    return {
+      zone: nextZone,
+      offsetWatts: nextRange.minWatts - nextRange.midWatts,
+      centerWatts: nextRange.minWatts,
+    };
+  }
+  const next = clampFreeRideCenterWatts(zone, ftp, offsetWatts + deltaWatts);
+  return {
+    zone,
+    offsetWatts: next.clampedOffsetWatts,
+    centerWatts: next.centerWatts,
+  };
+}
+
+/**
  * Compute the live Free Ride ERG target power (Watts) from the selected zone,
  * rider FTP, ±5 W mid-range adjustment, and current undulating terrain gradient.
  *
@@ -180,3 +208,30 @@ export function computeFreeRideTargetWatts(
 
   return Math.max(state.minWatts, Math.min(state.maxWatts, rawTarget));
 }
+
+/**
+ * Compute authentic slope-coupled Free Ride target watts when Grade Sim mode is enabled.
+ * Maps real GPX or procedural terrain grade (-15%..+18%) to realistic cycling resistance
+ * centered around endurance pace (~62% FTP on flat 0%), climbing aggressively on steep
+ * gradients (up to ~150% FTP on 14%+ walls), and easing smoothly on descents (~32% FTP).
+ */
+export function computeGradeSimTargetWatts(
+  grade: number,
+  ftp: number,
+  offsetWatts: number = 0
+): number {
+  const safeFtp = Math.max(80, Math.min(600, Math.round(ftp || 250)));
+  const clampedGrade = Math.max(-0.15, Math.min(0.18, Number.isFinite(grade) ? grade : 0));
+  const gradePct = clampedGrade * 100;
+
+  // Flat baseline = 62% FTP; climbs add +5.6% FTP per +1% grade; descents ease -3.0% FTP per -1% grade
+  const baseFactor =
+    gradePct >= 0
+      ? 0.62 + gradePct * 0.056
+      : Math.max(0.32, 0.62 + gradePct * 0.03);
+
+  const clampedFactor = Math.max(0.32, Math.min(1.5, baseFactor));
+  const rawWatts = safeFtp * clampedFactor + offsetWatts;
+  return Math.max(50, Math.min(Math.round(safeFtp * 1.8), Math.round(rawWatts)));
+}
+

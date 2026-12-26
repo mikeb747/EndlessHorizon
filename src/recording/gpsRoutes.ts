@@ -18,6 +18,7 @@ import { BIKE_LINE_ART_POINTS } from './bikeLineArtPath';
 import { F1_TRACK_ROUTES, F1TrackId } from './f1TracksCatalog';
 import { BUILT_IN_LINE_ART_ROUTES, BuiltInLineArtId } from './gpsLineArtCatalog';
 import type { NormalizedPoint } from './lineArtTracer';
+import { REAL_WORLD_CLIMB_ROUTES, RealWorldClimbId } from './realWorldClimbs';
 import {
   sampleUrashimaGps,
   URASHIMA_CENTER_LAT,
@@ -29,6 +30,7 @@ export type GpsRouteCategory = 'real-world' | 'gps-line-art' | 'f1-tracks';
 
 export type GpsRoutePresetId =
   | 'urashima-loop'
+  | RealWorldClimbId
   | 'custom-gpx'
   | BuiltInLineArtId
   | 'custom-drawing'
@@ -75,11 +77,20 @@ export const GPS_ROUTE_PRESETS: readonly GpsRoutePresetMeta[] = [
     subtitle: 'Classic smooth island coastal circuit (~4.4 km laps)',
     defaultLapKm: 4.4,
   },
+  ...REAL_WORLD_CLIMB_ROUTES.map(
+    (climb): GpsRoutePresetMeta => ({
+      id: climb.id,
+      category: 'real-world',
+      name: climb.name,
+      subtitle: climb.subtitle,
+      defaultLapKm: climb.distanceKm,
+    })
+  ),
   {
     id: 'custom-gpx',
     category: 'real-world',
     name: 'Imported GPX / TCX Route',
-    subtitle: 'Import any .gpx or .tcx file to ride its real distance & corners',
+    subtitle: 'Import any .gpx or .tcx file to ride its real distance, corners & climbs',
   },
   ...BUILT_IN_LINE_ART_ROUTES.map(
     (art): GpsRoutePresetMeta => ({
@@ -135,6 +146,8 @@ export function getGpsRoutePreviewPoints(
   if (presetId === 'custom-gpx') {
     return customGpxPoints && customGpxPoints.length >= 2 ? customGpxPoints : null;
   }
+  const realClimb = REAL_WORLD_CLIMB_ROUTES.find((c) => c.id === presetId);
+  if (realClimb) return realClimb.points;
   const lineArt = BUILT_IN_LINE_ART_ROUTES.find((r) => r.id === presetId);
   if (lineArt) return lineArt.points;
   const f1 = F1_TRACK_ROUTES.find((t) => t.id === presetId);
@@ -155,6 +168,17 @@ const METERS_PER_DEG_LON =
 export const MAX_IN_GAME_CURVATURE = 0.088;
 
 const CURVATURE_LUT_SAMPLES = 1280;
+
+export interface RouteSummit {
+  /** Arc distance along the forward route pass (meters) where the summit arch stands */
+  distanceM: number;
+  /** Absolute summit altitude in meters */
+  elevationM: number;
+  /** Vertical prominence / climb gain leading up to this summit (meters) */
+  climbGainM: number;
+  /** Banner text rendered on the 3D Summit Arch */
+  label: string;
+}
 
 export interface CompiledGpsRoute {
   id: GpsRoutePresetId;
@@ -179,6 +203,139 @@ export interface CompiledGpsRoute {
   /** Optional real-world GPS centroid (used by imported .gpx/.tcx routes instead of Ura-shima) */
   originLat?: number;
   originLon?: number;
+  /** True when route carries an authentic GPX/TCX or real-world climb elevation profile */
+  hasElevation: boolean;
+  /** Total positive elevation gain across one forward pass (meters) */
+  elevationGainM: number;
+  /** Uniformly sampled relative elevation meters along [0..totalLengthM] (0 at route start) */
+  elevationLut?: Float32Array;
+  /** Uniformly sampled smoothed road grade (rise/run, clamped to [-0.18, +0.20]) */
+  gradeLut?: Float32Array;
+  /** Prominent climb summits along the route where 3D Summit Arches are placed */
+  summits: readonly RouteSummit[];
+}
+
+export const MAX_ROUTE_UPHILL_GRADE = 0.2;
+export const MAX_ROUTE_DOWNHILL_GRADE = -0.18;
+
+/**
+ * Detect prominent climb summits along an elevation LUT so dramatic 3D Summit Arches
+ * appear at real mountain tops and major GPX hill crests.
+ */
+export function detectRouteSummits(
+  elevationLut: Float32Array,
+  totalLengthM: number,
+  closedLoop: boolean,
+  baseElevationM = 0,
+  primarySummitLabel?: string
+): RouteSummit[] {
+  const n = elevationLut.length;
+  if (n < 8 || totalLengthM < 200) return [];
+
+  let minEle = Infinity;
+  let maxEle = -Infinity;
+  let maxIdx = 0;
+  for (let i = 0; i < n; i++) {
+    const e = elevationLut[i];
+    if (e < minEle) minEle = e;
+    if (e > maxEle) {
+      maxEle = e;
+      maxIdx = i;
+    }
+  }
+  const totalRelief = maxEle - minEle;
+  if (totalRelief < 15) return [];
+
+  const ds = totalLengthM / Math.max(1, n - 1);
+  // Look-around window (~220m each side, capped to 8% of route) to suppress tiny GPS bumps
+  const windowSamples = Math.max(
+    4,
+    Math.min(Math.floor(n * 0.08), Math.round(220 / Math.max(1, ds)))
+  );
+  const minSeparationM = Math.max(450, totalLengthM * 0.14);
+  const minProminenceM = Math.max(18, Math.min(45, totalRelief * 0.22));
+
+  const candidates: Array<{ idx: number; distM: number; relEle: number; prominence: number }> = [];
+
+  for (let i = 2; i < n - 1; i++) {
+    const val = elevationLut[i];
+    let isLocalMax = true;
+    let leftLow = val;
+    let rightLow = val;
+
+    for (let k = 1; k <= windowSamples; k++) {
+      const li = closedLoop ? (i - k + n) % n : Math.max(0, i - k);
+      const ri = closedLoop ? (i + k) % n : Math.min(n - 1, i + k);
+      if (elevationLut[li] > val || elevationLut[ri] > val) {
+        isLocalMax = false;
+        break;
+      }
+      if (elevationLut[li] < leftLow) leftLow = elevationLut[li];
+      if (elevationLut[ri] < rightLow) rightLow = elevationLut[ri];
+    }
+
+    if (!isLocalMax) continue;
+    // Measure climb gain approaching from the preceding valley (up to 4× window back)
+    const approachSamples = Math.min(n - 1, windowSamples * 5);
+    let approachMin = leftLow;
+    for (let k = 1; k <= approachSamples; k++) {
+      const li = closedLoop ? (i - k + n) % n : Math.max(0, i - k);
+      if (elevationLut[li] < approachMin) approachMin = elevationLut[li];
+    }
+    const prominence = val - approachMin;
+    if (prominence >= minProminenceM) {
+      candidates.push({
+        idx: i,
+        distM: (i / (n - 1)) * totalLengthM,
+        relEle: val,
+        prominence,
+      });
+    }
+  }
+
+  // Always include the route's highest summit if the route climbs to its endpoint (e.g. Alpe d'Huez, Box Hill)
+  const endSummitDistM = Math.min(totalLengthM - 35, (maxIdx / (n - 1)) * totalLengthM);
+  const hasPeakNearMax = candidates.some((c) => Math.abs(c.distM - endSummitDistM) < minSeparationM);
+  if (!hasPeakNearMax && maxIdx >= Math.floor(n * 0.15) && maxEle - minEle >= 15) {
+    candidates.push({
+      idx: maxIdx,
+      distM: Math.max(80, endSummitDistM),
+      relEle: maxEle,
+      prominence: maxEle - minEle,
+    });
+  }
+
+  // Sort by prominence descending, greedily keep well-separated summits (up to 6 arches per route)
+  candidates.sort((a, b) => b.prominence - a.prominence);
+  const chosen: typeof candidates = [];
+  for (const cand of candidates) {
+    if (chosen.length >= 6) break;
+    const tooClose = chosen.some((c) => Math.abs(c.distM - cand.distM) < minSeparationM);
+    if (!tooClose) {
+      chosen.push(cand);
+    }
+  }
+
+  chosen.sort((a, b) => a.distM - b.distM);
+
+  const highestIdx = chosen.reduce(
+    (best, cur, i, arr) => (cur.relEle > arr[best].relEle ? i : best),
+    0
+  );
+
+  return chosen.map((c, idx) => ({
+    distanceM: Math.round(c.distM),
+    elevationM: Math.round(baseElevationM + c.relEle),
+    climbGainM: Math.round(c.prominence),
+    label:
+      idx === highestIdx && primarySummitLabel
+        ? primarySummitLabel
+        : chosen.length === 1
+          ? primarySummitLabel || 'KOM SUMMIT'
+          : idx === highestIdx
+            ? 'HIGHEST SUMMIT'
+            : `SUMMIT ${idx + 1}`,
+  }));
 }
 
 function wrapAngleDelta(delta: number): number {
@@ -190,7 +347,8 @@ function wrapAngleDelta(delta: number): number {
 
 /**
  * Compile a normalized 2D polyline (East = +X, North = +Y) into an arc-length-parameterized
- * 1:1 conformal GPS route + precomputed tight in-game 3D corner curvature LUT.
+ * 1:1 conformal GPS route + precomputed tight in-game 3D corner curvature LUT
+ * + optional real elevation/grade LUTs and detected climb summits.
  */
 export function compileGpsRoute(
   id: GpsRoutePresetId,
@@ -198,7 +356,11 @@ export function compileGpsRoute(
   normalizedPoints: readonly NormalizedPoint[],
   targetLengthM: number,
   closedLoop = false,
-  origin?: { lat: number; lon: number }
+  origin?: { lat: number; lon: number },
+  elevationOptions?: {
+    elevationsM?: readonly number[] | null;
+    summitLabel?: string;
+  }
 ): CompiledGpsRoute {
   const safePts =
     normalizedPoints.length >= 2
@@ -420,6 +582,101 @@ export function compileGpsRoute(
       MAX_IN_GAME_CURVATURE * Math.tanh(amplified / MAX_IN_GAME_CURVATURE);
   }
 
+  // Optional real elevation & grade LUT compilation (for real-world climbs & imported GPX/TCX)
+  let hasElevation = false;
+  let elevationGainM = 0;
+  let elevationLut: Float32Array | undefined;
+  let gradeLut: Float32Array | undefined;
+  let summits: RouteSummit[] = [];
+
+  const rawEles = elevationOptions?.elevationsM;
+  if (rawEles && rawEles.length === n && n >= 2) {
+    const baseEle = Number.isFinite(rawEles[0]) ? rawEles[0] : 0;
+    const rawRelLut = new Float32Array(CURVATURE_LUT_SAMPLES);
+
+    // Sample vertex elevations uniformly along arc length
+    let vIdx = 0;
+    let minRel = Infinity;
+    let maxRel = -Infinity;
+    for (let i = 0; i < CURVATURE_LUT_SAMPLES; i++) {
+      const s = (i / (CURVATURE_LUT_SAMPLES - 1)) * safeTargetM;
+      while (vIdx < n - 2 && cumDistM[vIdx + 1] < s) {
+        vIdx++;
+      }
+      const d0 = cumDistM[vIdx];
+      const d1 = cumDistM[Math.min(n - 1, vIdx + 1)];
+      const t = d1 > d0 + 1e-9 ? Math.max(0, Math.min(1, (s - d0) / (d1 - d0))) : 0;
+      const e0 = Number.isFinite(rawEles[vIdx]) ? rawEles[vIdx] : baseEle;
+      const e1 = Number.isFinite(rawEles[Math.min(n - 1, vIdx + 1)])
+        ? rawEles[Math.min(n - 1, vIdx + 1)]
+        : e0;
+      const rel = e0 + (e1 - e0) * t - baseEle;
+      rawRelLut[i] = rel;
+      if (rel < minRel) minRel = rel;
+      if (rel > maxRel) maxRel = rel;
+    }
+
+    if (maxRel - minRel > 2) {
+      // Smooth elevation profile slightly (~18m Gaussian kernel) to remove GPS altitude stair-stepping
+      const eleSmoothA = new Float32Array(rawRelLut);
+      const eleSmoothB = new Float32Array(CURVATURE_LUT_SAMPLES);
+      const elePasses = Math.max(4, Math.min(28, Math.round(2 * Math.pow(16 / Math.max(0.5, dsLut), 2))));
+      let eSrc = eleSmoothA;
+      let eDst = eleSmoothB;
+      for (let pass = 0; pass < elePasses; pass++) {
+        for (let i = 0; i < CURVATURE_LUT_SAMPLES; i++) {
+          const prevIdx = closedLoop
+            ? (i - 1 + CURVATURE_LUT_SAMPLES) % CURVATURE_LUT_SAMPLES
+            : Math.max(0, i - 1);
+          const nextIdx = closedLoop
+            ? (i + 1) % CURVATURE_LUT_SAMPLES
+            : Math.min(CURVATURE_LUT_SAMPLES - 1, i + 1);
+          eDst[i] = eSrc[prevIdx] * 0.25 + eSrc[i] * 0.5 + eSrc[nextIdx] * 0.25;
+        }
+        const tmp = eSrc;
+        eSrc = eDst;
+        eDst = tmp;
+      }
+
+      // Re-zero relative start elevation after smoothing
+      const startOffset = eSrc[0];
+      for (let i = 0; i < CURVATURE_LUT_SAMPLES; i++) {
+        eSrc[i] -= startOffset;
+      }
+
+      // Compute central-difference grade LUT clamped to realistic rideable range
+      const gLut = new Float32Array(CURVATURE_LUT_SAMPLES);
+      let gainAccum = 0;
+      for (let i = 0; i < CURVATURE_LUT_SAMPLES; i++) {
+        const prevIdx = closedLoop
+          ? (i - 1 + CURVATURE_LUT_SAMPLES) % CURVATURE_LUT_SAMPLES
+          : Math.max(0, i - 1);
+        const nextIdx = closedLoop
+          ? (i + 1) % CURVATURE_LUT_SAMPLES
+          : Math.min(CURVATURE_LUT_SAMPLES - 1, i + 1);
+        const spanM = (i === 0 || i === CURVATURE_LUT_SAMPLES - 1) && !closedLoop ? dsLut : dsLut * 2;
+        const rawGrade = (eSrc[nextIdx] - eSrc[prevIdx]) / Math.max(0.5, spanM);
+        gLut[i] = Math.max(MAX_ROUTE_DOWNHILL_GRADE, Math.min(MAX_ROUTE_UPHILL_GRADE, rawGrade));
+        if (i > 0) {
+          const de = eSrc[i] - eSrc[i - 1];
+          if (de > 0) gainAccum += de;
+        }
+      }
+
+      hasElevation = true;
+      elevationLut = eSrc;
+      gradeLut = gLut;
+      elevationGainM = Math.round(gainAccum);
+      summits = detectRouteSummits(
+        eSrc,
+        safeTargetM,
+        closedLoop,
+        baseEle + startOffset,
+        elevationOptions?.summitLabel
+      );
+    }
+  }
+
   return {
     id,
     name,
@@ -435,6 +692,11 @@ export function compileGpsRoute(
     rawCurvatureLut,
     originLat: origin?.lat,
     originLon: origin?.lon,
+    hasElevation,
+    elevationGainM,
+    elevationLut,
+    gradeLut,
+    summits,
   };
 }
 
@@ -607,6 +869,107 @@ export function sampleCompiledRouteProgress(
 }
 
 /**
+ * Sample relative elevation (meters above route start) along a compiled GPS route
+ * with elevation data. Handles both closed circuits and out-and-back line passes.
+ */
+export function sampleCompiledRouteElevation(
+  route: CompiledGpsRoute | null,
+  distanceM: number
+): number {
+  if (!route || !route.hasElevation || !route.elevationLut || route.totalLengthM <= 0) {
+    return 0;
+  }
+  const lut = route.elevationLut;
+  let d: number;
+  if (distanceM < 0) {
+    d = route.closedLoop
+      ? ((distanceM % route.totalLengthM) + route.totalLengthM) % route.totalLengthM
+      : 0;
+  } else {
+    d = sampleRouteTraversal(route, distanceM).routeDistM;
+  }
+  const u = (d / route.totalLengthM) * (lut.length - 1);
+  const i0 = Math.floor(u);
+  const i1 = Math.min(lut.length - 1, i0 + 1);
+  const frac = u - i0;
+  return lut[i0] + (lut[i1] - lut[i0]) * frac;
+}
+
+/**
+ * Sample smoothed road grade (rise/run) along a compiled GPS route with elevation data.
+ * Automatically flips grade sign when descending back along an out-and-back Line route.
+ */
+export function sampleCompiledRouteGrade(
+  route: CompiledGpsRoute | null,
+  distanceM: number
+): number {
+  if (!route || !route.hasElevation || !route.gradeLut || route.totalLengthM <= 0) {
+    return 0;
+  }
+  const lut = route.gradeLut;
+  let d: number;
+  let dirSign: 1 | -1 = 1;
+  if (distanceM < 0) {
+    if (!route.closedLoop) return 0;
+    d = ((distanceM % route.totalLengthM) + route.totalLengthM) % route.totalLengthM;
+  } else {
+    const traversal = sampleRouteTraversal(route, distanceM);
+    d = traversal.routeDistM;
+    dirSign = traversal.direction;
+  }
+  const u = (d / route.totalLengthM) * (lut.length - 1);
+  const i0 = Math.floor(u);
+  const i1 = Math.min(lut.length - 1, i0 + 1);
+  const frac = u - i0;
+  return (lut[i0] + (lut[i1] - lut[i0]) * frac) * dirSign;
+}
+
+/**
+ * Find the nearest upcoming summit ahead of the rider along the active route traversal.
+ */
+export function findNextRouteSummit(
+  route: CompiledGpsRoute | null,
+  distanceM: number
+): { summit: RouteSummit; distanceAheadM: number } | null {
+  if (!route || !route.hasElevation || route.summits.length === 0 || route.totalLengthM <= 0) {
+    return null;
+  }
+  const traversal = sampleRouteTraversal(route, Math.max(0, distanceM));
+  const L = route.totalLengthM;
+  const curD = traversal.routeDistM;
+
+  let bestSummit: RouteSummit | null = null;
+  let bestAhead = Infinity;
+
+  for (let i = 0; i < route.summits.length; i++) {
+    const s = route.summits[i];
+    let ahead: number;
+    if (route.closedLoop) {
+      ahead = s.distanceM - curD;
+      if (ahead < -2) ahead += L;
+    } else if (traversal.direction === 1) {
+      ahead = s.distanceM - curD;
+      if (ahead < -2) {
+        // After reaching end and reversing, we'll hit this summit again on the return leg
+        ahead = (L - curD) + (L - s.distanceM);
+      }
+    } else {
+      // Returning along out-and-back line: heading from L -> 0
+      ahead = curD - s.distanceM;
+      if (ahead < -2) {
+        ahead = curD + s.distanceM;
+      }
+    }
+    if (ahead >= -2 && ahead < bestAhead) {
+      bestAhead = ahead;
+      bestSummit = s;
+    }
+  }
+
+  return bestSummit ? { summit: bestSummit, distanceAheadM: Math.max(0, bestAhead) } : null;
+}
+
+/**
  * Build the active CompiledGpsRoute for any preset ID (Real World, GPS Line Art, or F1 Track).
  * Returns null for 'urashima-loop' so the classic coastal loop & gentle default road spline run untouched.
  */
@@ -618,6 +981,7 @@ export function buildActiveGpsRoute(options: {
   customClosedLoop?: boolean;
   customGpxName?: string;
   customGpxPoints?: readonly NormalizedPoint[];
+  customGpxElevationsM?: readonly number[] | null;
   customGpxDistanceKm?: number;
   customGpxClosedLoop?: boolean;
   customGpxOriginLat?: number | null;
@@ -625,6 +989,23 @@ export function buildActiveGpsRoute(options: {
 }): CompiledGpsRoute | null {
   if (options.presetId === 'urashima-loop') {
     return null;
+  }
+
+  // Built-in iconic Real World Climbs (Box Hill, Alpe d'Huez, Mont Ventoux) with authentic elevation & summits
+  const realClimb = REAL_WORLD_CLIMB_ROUTES.find((c) => c.id === options.presetId);
+  if (realClimb) {
+    return compileGpsRoute(
+      realClimb.id,
+      realClimb.name,
+      realClimb.points,
+      Math.round(realClimb.distanceKm * 1000),
+      realClimb.closedLoop,
+      { lat: realClimb.originLat, lon: realClimb.originLon },
+      {
+        elevationsM: realClimb.elevationsM,
+        summitLabel: realClimb.summitLabel,
+      }
+    );
   }
 
   if (
@@ -649,7 +1030,10 @@ export function buildActiveGpsRoute(options: {
       Boolean(options.customGpxClosedLoop),
       hasOrigin
         ? { lat: options.customGpxOriginLat as number, lon: options.customGpxOriginLon as number }
-        : undefined
+        : undefined,
+      {
+        elevationsM: options.customGpxElevationsM ?? null,
+      }
     );
   }
 
@@ -696,4 +1080,4 @@ export function buildActiveGpsRoute(options: {
   return null;
 }
 
-export { BIKE_LINE_ART_POINTS, BUILT_IN_LINE_ART_ROUTES, F1_TRACK_ROUTES };
+export { BIKE_LINE_ART_POINTS, BUILT_IN_LINE_ART_ROUTES, F1_TRACK_ROUTES, REAL_WORLD_CLIMB_ROUTES };

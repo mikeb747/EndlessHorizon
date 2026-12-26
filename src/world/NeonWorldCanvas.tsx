@@ -6,7 +6,11 @@ import { BlendFunction } from 'postprocessing';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { GpsRoutePreviewSvg } from '../components/GpsRoutePreviewSvg';
 import { sampleFreeRideGrade } from '../core/freeRide';
-import { sampleRouteTraversal } from '../recording/gpsRoutes';
+import {
+  findNextRouteSummit,
+  sampleCompiledRouteGrade,
+  sampleRouteTraversal,
+} from '../recording/gpsRoutes';
 import { liveTelemetryBuffer } from '../recording/telemetryBuffer';
 import { getSceneryDisplayName } from '../recording/types';
 import {
@@ -22,6 +26,7 @@ import { FinishSign } from './FinishSign';
 import { computeAdaptiveCameraFraming, extractFrustumPlanes } from './frustumCuller';
 import { EffectiveRenderConfig, graphicsGovernor } from './graphicsGovernor';
 import { HoloDataCards } from './HoloDataCards';
+import { LandmarkTower } from './LandmarkTower';
 import { NeonCyclist } from './NeonCyclist';
 import { NeonRoad } from './NeonRoad';
 import {
@@ -55,6 +60,7 @@ import {
   snapWeatherToMode,
   stepWeatherRuntime,
 } from './weatherSystem';
+import { SummitArches } from './SummitArches';
 import { WorkoutStepGates } from './WorkoutStepGates';
 
 const THEME_PALETTE: Record<
@@ -549,6 +555,8 @@ function SceneDriver({
     rt.liveCadence = liveCadence;
     rt.liveSpeedKmh = liveSpeedKmh;
     rt.liveFtpPct = state.ftp > 0 ? Math.round((livePower3s / state.ftp) * 100) : 0;
+    rt.liveHeartRate = liveTelemetryBuffer.heartRate;
+    rt.liveHrConnected = state.hrStatus.status === 'connected';
     rt.liveTargetWatts = isFreeRide
       ? state.freeRideTargetWatts
       : state.activeSnapshot?.targetWatts ?? Math.round(state.ftp * 0.68);
@@ -648,13 +656,15 @@ function SceneDriver({
       : THREE.MathUtils.clamp((zoneNum - 1) / 5.5, 0.08, 1.0);
     rt.intensityNorm += (targetIntensity - rt.intensityNorm) * (1 - Math.exp(-2.5 * dt));
 
-    // Smooth current road gradient (workout zone grade or undulating Free Ride terrain <= 15%)
+    // Smooth current road gradient (real GPX climb grade -> Free Ride terrain -> workout zone grade)
     const targetGrade = !demoMode
-      ? rt.freeRideTerrain
-        ? sampleFreeRideGrade(rt.freeRideTerrain, rt.distance)
-        : rt.elevationProfile
-          ? sampleGradeAtTime(rt.elevationProfile, rt.workoutElapsedSec)
-          : 0
+      ? rt.gpsRoute?.hasElevation
+        ? sampleCompiledRouteGrade(rt.gpsRoute, rt.distance)
+        : rt.freeRideTerrain
+          ? sampleFreeRideGrade(rt.freeRideTerrain, rt.distance)
+          : rt.elevationProfile
+            ? sampleGradeAtTime(rt.elevationProfile, rt.workoutElapsedSec)
+            : 0
       : 0;
     rt.currentGrade += (targetGrade - rt.currentGrade) * (1 - Math.exp(-14.0 * dt));
     rt.pitchAngle = Math.atan(rt.currentGrade);
@@ -846,27 +856,46 @@ function ViewportHudOverlays({
     [activeGpsRoute, rideDistanceM]
   );
 
+  const nextSummitInfo = useMemo(
+    () => findNextRouteSummit(activeGpsRoute, rideDistanceM),
+    [activeGpsRoute, rideDistanceM]
+  );
+
   const countdownSec =
     rideMode === 'workout' && runState === 'running'
       ? activeSnapshot?.countdownSec ?? null
       : null;
   const nextStep = activeSnapshot?.nextStep ?? null;
-  const gradePct =
-    rideMode === 'freeride'
+  const hasRealGpxElevation = Boolean(activeGpsRoute?.hasElevation);
+  const gradePct = hasRealGpxElevation
+    ? Math.round(sampleCompiledRouteGrade(activeGpsRoute, rideDistanceM) * 1000) / 10
+    : rideMode === 'freeride'
       ? Math.round(freeRideGrade * 1000) / 10
       : Math.round(getZoneGradient(zone.zone, sceneryTheme) * 100);
+  const showDecimalGrade = hasRealGpxElevation || rideMode === 'freeride';
   const gradeLabel =
     Math.abs(gradePct) < 0.2
       ? 'FLAT 0%'
       : gradePct > 0
-        ? `+${gradePct.toFixed(rideMode === 'freeride' ? 1 : 0)}% GRADE`
+        ? `+${gradePct.toFixed(showDecimalGrade ? 1 : 0)}% GRADE`
         : `${gradePct.toFixed(1)}% DESCENT`;
+
+  const summitDistLabel = nextSummitInfo
+    ? nextSummitInfo.distanceAheadM >= 1000
+      ? `${(nextSummitInfo.distanceAheadM / 1000).toFixed(2)} km`
+      : `${Math.round(nextSummitInfo.distanceAheadM)} m`
+    : null;
+  const summitClose = Boolean(nextSummitInfo && nextSummitInfo.distanceAheadM <= 500);
 
   return (
     <>
-      <div className="pointer-events-none absolute top-3 left-3 z-10">
+      <div
+        className={`pointer-events-none absolute top-2.5 left-2.5 z-10 flex flex-col items-start gap-1.5 ${
+          activeGpsRoute ? 'right-[10.5rem] sm:right-[11.5rem]' : 'right-2.5'
+        }`}
+      >
         <div
-          className="px-3 py-1 rounded border text-xs font-display tracking-wider uppercase flex items-center gap-2"
+          className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 px-2.5 py-1 rounded border text-xs font-display tracking-wider uppercase leading-snug"
           style={{
             backgroundColor: 'rgba(8, 7, 24, 0.84)',
             borderColor: zone.borderHex,
@@ -875,13 +904,33 @@ function ViewportHudOverlays({
           }}
           data-testid="zone-grade-banner"
         >
-          <span>
+          <span className="min-w-0">
             {rideMode === 'freeride' ? 'FREE RIDE · ' : ''}
             {zone.code} {zone.name}
           </span>
-          <span className="text-slate-400">·</span>
-          <span className="tabular-nums text-cyan-200">{gradeLabel}</span>
+          <span className="tabular-nums text-cyan-200 whitespace-nowrap">
+            {gradeLabel}
+          </span>
         </div>
+
+        {nextSummitInfo && summitDistLabel && (
+          <div
+            className={`inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 px-2.5 py-1 rounded border text-[11px] font-display font-bold tracking-wider uppercase leading-snug ${
+              summitClose
+                ? 'border-amber-300/90 text-amber-200 bg-[#1a0d2a]/90 shadow-[0_0_14px_rgba(255,196,61,0.35)]'
+                : 'border-amber-400/55 text-amber-200/95 bg-[#0a071d]/85'
+            }`}
+            data-testid="summit-approach-banner"
+          >
+            <span className="truncate">{nextSummitInfo.summit.label}</span>
+            <span className="tabular-nums text-cyan-200 whitespace-nowrap">
+              {summitDistLabel}
+            </span>
+            <span className="tabular-nums text-pink-300 whitespace-nowrap">
+              {nextSummitInfo.summit.elevationM}m
+            </span>
+          </div>
+        )}
       </div>
 
       {activeGpsRoute && (
@@ -1143,6 +1192,13 @@ export function NeonWorldCanvas({ demoMode = false }: NeonWorldCanvasProps) {
             quality={quality}
             neonEmissionScale={neonEmissionScale}
           />
+          <LandmarkTower
+            runtimeRef={runtimeRef}
+            sceneryTheme={renderedTheme}
+            rideMode={rideMode}
+            demoMode={demoMode}
+            neonEmissionScale={neonEmissionScale}
+          />
           {!demoMode && rideMode === 'workout' && (
             <WorkoutStepGates
               runtimeRef={runtimeRef}
@@ -1156,6 +1212,7 @@ export function NeonWorldCanvas({ demoMode = false }: NeonWorldCanvasProps) {
             sceneryTheme={renderedTheme}
             quality={quality}
           />
+          {!demoMode && <SummitArches runtimeRef={runtimeRef} />}
           {!demoMode && rideMode === 'workout' && (
             <FinishSign
               runtimeRef={runtimeRef}

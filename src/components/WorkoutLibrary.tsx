@@ -7,11 +7,15 @@ import {
   FolderOpen,
   FolderPlus,
   Mountain,
+  Pencil,
   Play,
+  PlusCircle,
   Search,
   Trash2,
   Upload,
+  Zap,
 } from 'lucide-react';
+import { createDefaultBuilderDraft, workoutToBuilderDraft } from '../core/workoutBuilder';
 import {
   filterWorkoutsForLibrary,
   formatLastRiddenLabel,
@@ -31,12 +35,15 @@ export function WorkoutLibrary() {
   const activeWorkout = useAppStore((s) => s.activeWorkout);
   const ftp = useAppStore((s) => s.ftp);
   const selectWorkout = useAppStore((s) => s.selectWorkout);
+  const startFtpRampTest = useAppStore((s) => s.startFtpRampTest);
+  const openWorkoutBuilder = useAppStore((s) => s.openWorkoutBuilder);
   const importWorkoutFiles = useAppStore((s) => s.importWorkoutFiles);
   const createWorkoutFolder = useAppStore((s) => s.createWorkoutFolder);
   const deleteCustomWorkout = useAppStore((s) => s.deleteCustomWorkout);
   const deleteCustomFolder = useAppStore((s) => s.deleteCustomFolder);
   const startFreeRide = useAppStore((s) => s.startFreeRide);
   const setScreen = useAppStore((s) => s.setScreen);
+  const libraryReturnScreen = useAppStore((s) => s.libraryReturnScreen);
 
   const [currentFolder, setCurrentFolder] = useState<string>('');
   const [query, setQuery] = useState('');
@@ -221,31 +228,43 @@ export function WorkoutLibrary() {
       />
 
       {/* Header */}
-      <header className="flex items-center justify-between gap-4 px-5 sm:px-8 py-4 border-b border-cyan-500/30 bg-[#08061a] shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 px-4 sm:px-6 py-3 border-b border-cyan-500/30 bg-[#08061a] shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
-            onClick={() => setScreen('menu')}
-            className="min-h-[48px] min-w-[48px] rounded-md bg-[#110e2d] border border-cyan-500/45 text-cyan-200 hover:bg-cyan-500/20 flex items-center justify-center shrink-0"
-            aria-label="Back to main menu"
+            onClick={() => setScreen(libraryReturnScreen)}
+            className="min-h-[42px] min-w-[42px] rounded-md bg-[#110e2d] border border-cyan-500/45 text-cyan-200 hover:bg-cyan-500/20 flex items-center justify-center shrink-0"
+            aria-label={libraryReturnScreen === 'ride' ? 'Back to ride' : 'Back to main menu'}
+            title={libraryReturnScreen === 'ride' ? 'Back to ride' : 'Back to main menu'}
+            data-testid="btn-library-back"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
           <div className="min-w-0">
-            <h1 className="font-display text-lg sm:text-xl font-extrabold tracking-wider text-white uppercase truncate">
+            <h1 className="font-display text-base sm:text-xl font-extrabold tracking-wider text-white uppercase truncate">
               Workout Library
             </h1>
-            <p className="text-xs sm:text-sm text-slate-400">
-              {workouts.length} structured workouts · Browse folders &amp; sub-folders or import local .zwo folders
+            <p className="text-[11px] sm:text-xs text-slate-400 truncate">
+              {workouts.length} structured workouts · Build, import .zwo, or test FTP
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            onClick={() => openWorkoutBuilder(createDefaultBuilderDraft(currentFolder))}
+            className="min-h-[40px] px-3 rounded-md bg-emerald-500/20 border border-emerald-400/75 text-emerald-100 hover:bg-emerald-500/30 text-xs font-display font-bold uppercase tracking-wider flex items-center gap-1.5 whitespace-nowrap"
+            data-testid="btn-open-builder"
+            title="Open Visual Workout Builder"
+          >
+            <PlusCircle className="w-4 h-4 text-emerald-300" />
+            Build Workout
+          </button>
           <button
             type="button"
             onClick={() => folderInputRef.current?.click()}
-            className="hidden sm:flex min-h-[48px] px-3.5 rounded-md bg-[#110e2d] border border-cyan-500/50 text-cyan-100 hover:bg-cyan-500/20 text-xs font-display font-bold uppercase tracking-wider items-center gap-2 whitespace-nowrap"
+            className="hidden md:flex min-h-[40px] px-3 rounded-md bg-[#110e2d] border border-cyan-500/50 text-cyan-100 hover:bg-cyan-500/20 text-xs font-display font-bold uppercase tracking-wider items-center gap-1.5 whitespace-nowrap"
             data-testid="btn-import-folder"
             title="Import a local folder containing sub-folders and .zwo workouts"
           >
@@ -255,17 +274,17 @@ export function WorkoutLibrary() {
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="flex min-h-[48px] px-3 sm:px-3.5 rounded-md bg-[#110e2d] border border-cyan-500/40 text-slate-200 hover:bg-cyan-500/20 text-xs font-display font-bold uppercase tracking-wider items-center gap-2 whitespace-nowrap"
+            className="flex min-h-[40px] px-2.5 sm:px-3 rounded-md bg-[#110e2d] border border-cyan-500/40 text-slate-200 hover:bg-cyan-500/20 text-xs font-display font-bold uppercase tracking-wider items-center gap-1.5 whitespace-nowrap"
             data-testid="btn-import-zwo"
             title="Import .zwo files into the current folder"
           >
             <Upload className="w-4 h-4 text-cyan-300" />
-            Add .ZWO
+            <span className="hidden sm:inline">Add </span>.ZWO
           </button>
           <button
             type="button"
             onClick={() => startFreeRide(2, false)}
-            className="min-h-[48px] px-4 rounded-md bg-pink-500/20 border border-pink-400 text-pink-100 font-display text-xs font-bold uppercase tracking-wider hover:bg-pink-500/35 flex items-center gap-2 whitespace-nowrap"
+            className="min-h-[40px] px-3 rounded-md bg-pink-500/20 border border-pink-400 text-pink-100 font-display text-xs font-bold uppercase tracking-wider hover:bg-pink-500/35 flex items-center gap-1.5 whitespace-nowrap"
             data-testid="library-start-freeride"
           >
             <Mountain className="w-4 h-4" />
@@ -274,17 +293,17 @@ export function WorkoutLibrary() {
           <button
             type="button"
             onClick={() => setScreen('ride')}
-            className="min-h-[48px] px-4 rounded-md bg-cyan-500/20 border border-cyan-400 text-cyan-100 font-display text-xs font-bold uppercase tracking-wider hover:bg-cyan-500/35 whitespace-nowrap"
+            className="min-h-[40px] px-3 rounded-md bg-cyan-500/20 border border-cyan-400 text-cyan-100 font-display text-xs font-bold uppercase tracking-wider hover:bg-cyan-500/35 whitespace-nowrap"
           >
-            Return to Ride
+            Ride
           </button>
         </div>
       </header>
 
       {/* Main Split Content */}
-      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 p-4 sm:p-6 overflow-hidden">
+      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 p-3 sm:p-5 overflow-y-auto lg:overflow-hidden synth-scroll">
         {/* Left Folder Browser + Search & Tag Filter */}
-        <section className="lg:col-span-5 flex flex-col gap-3 min-h-0">
+        <section className="lg:col-span-5 flex flex-col gap-2.5 min-h-0 max-h-[52vh] lg:max-h-none">
           <div className="relative shrink-0">
             <Search
               className="w-4 h-4 text-cyan-300 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -420,6 +439,37 @@ export function WorkoutLibrary() {
 
           {/* Folders & Workout Cards List */}
           <div className="synth-scroll flex-1 min-h-0 overflow-y-auto space-y-2.5 pr-1">
+            {/* Dedicated FTP Ramp Test Quick-Launch Card */}
+            {((!currentFolder && !query.trim()) || /ftp|ramp|test/i.test(query)) && (
+              <div
+                className="rounded-xl p-3.5 bg-gradient-to-r from-amber-950/55 via-[#130b2b] to-pink-950/45 border-2 border-amber-400/60 flex items-center justify-between gap-3"
+                data-testid="card-ftp-ramp-test"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-amber-400/20 border border-amber-400/60 flex items-center justify-center shrink-0">
+                    <Zap className="w-5 h-5 text-amber-300" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="font-display text-sm font-extrabold text-white truncate">
+                      FTP Ramp Test (+20W/min)
+                    </div>
+                    <div className="text-[11px] text-amber-200/85 truncate">
+                      5m warmup @ 100W · Ride to exhaustion · 75% best 1m = FTP
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => startFtpRampTest()}
+                  data-testid="btn-start-ftp-ramp-test"
+                  className="min-h-[38px] px-3 rounded-md bg-gradient-to-r from-amber-400 to-pink-500 text-slate-950 font-display text-[11px] font-extrabold uppercase tracking-wider hover:brightness-110 flex items-center gap-1 shrink-0"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  Start
+                </button>
+              </div>
+            )}
+
             {/* Immediate Child Folders */}
             {libraryView.subfolders.map((folder) => {
               const deletable = isFolderDeletable(folder.path);
@@ -581,15 +631,33 @@ export function WorkoutLibrary() {
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => selectWorkout(previewWorkout.id, true)}
-              className="min-h-[52px] px-6 rounded-lg bg-gradient-to-r from-cyan-500 to-pink-500 text-slate-950 font-display text-sm font-extrabold uppercase tracking-wider flex items-center gap-2 hover:brightness-110 transition-all whitespace-nowrap shrink-0"
-              data-testid="btn-load-and-ride"
-            >
-              <Play className="w-5 h-5 fill-current" />
-              Load &amp; Start Ride
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  openWorkoutBuilder(workoutToBuilderDraft(previewWorkout, !previewWorkout.isCustom))
+                }
+                className="min-h-[44px] sm:min-h-[52px] px-4 rounded-lg bg-[#110e2d] border border-cyan-400/65 text-cyan-100 font-display text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 hover:bg-cyan-500/20 transition-colors whitespace-nowrap"
+                data-testid="btn-edit-workout"
+                title={
+                  previewWorkout.isCustom
+                    ? 'Edit this custom workout in the visual builder'
+                    : 'Clone and customize this workout in the visual builder'
+                }
+              >
+                <Pencil className="w-4 h-4 text-cyan-300" />
+                {previewWorkout.isCustom ? 'Edit' : 'Customize'}
+              </button>
+              <button
+                type="button"
+                onClick={() => selectWorkout(previewWorkout.id, true)}
+                className="min-h-[44px] sm:min-h-[52px] px-5 sm:px-6 rounded-lg bg-gradient-to-r from-cyan-500 to-pink-500 text-slate-950 font-display text-xs sm:text-sm font-extrabold uppercase tracking-wider flex items-center gap-2 hover:brightness-110 transition-all whitespace-nowrap shrink-0"
+                data-testid="btn-load-and-ride"
+              >
+                <Play className="w-4 h-4 sm:w-5 sm:h-5 fill-current" />
+                Load &amp; Start Ride
+              </button>
+            </div>
           </div>
 
           {previewWorkout.description && (

@@ -37,6 +37,11 @@ export class WorkoutWallClock {
     this.running = false;
   }
 
+  public setTotalDuration(totalDurationSec: number): void {
+    this.totalDurationSec = Math.max(0, totalDurationSec);
+    this.elapsedSec = this.clampElapsed(this.elapsedSec);
+  }
+
   public start(nowMs: number, overrideElapsedSec?: number): number {
     if (typeof overrideElapsedSec === 'number') {
       this.baseElapsedSec = this.clampElapsed(overrideElapsedSec);

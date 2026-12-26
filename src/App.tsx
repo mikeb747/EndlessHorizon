@@ -7,6 +7,7 @@ import { RideScreen } from './components/RideScreen';
 import { RideSummaryModal } from './components/RideSummaryModal';
 import { SavedRidesModal } from './components/SavedRidesModal';
 import { SettingsModal } from './components/SettingsModal';
+import { WorkoutBuilderModal } from './components/WorkoutBuilderModal';
 import { WorkoutLibrary } from './components/WorkoutLibrary';
 import { useAppStore } from './store/useAppStore';
 
@@ -36,6 +37,7 @@ export default function App() {
       {(activeModal === 'settings' || activeModal === 'routes') && <SettingsModal />}
       {activeModal === 'summary' && <RideSummaryModal />}
       {activeModal === 'rides' && <SavedRidesModal />}
+      {activeModal === 'builder' && <WorkoutBuilderModal />}
 
       <OfflineIndicator />
     </div>

@@ -19,13 +19,40 @@ import {
 import {
   clampFreeRideCenterWatts,
   computeFreeRideTargetWatts,
+  computeGradeSimTargetWatts,
   createFreeRideTerrain,
   FREE_RIDE_MAX_GRADE,
   FREE_RIDE_MIN_GRADE,
   getZoneWattRange,
   sampleFreeRideGrade,
+  stepFreeRideWatts,
 } from './freeRide';
+import {
+  buildFtpRampTestWorkout,
+  calculateRampTestFtp,
+  FTP_RAMP_TEST_ID,
+  isFtpRampTestWorkout,
+} from './ftpRampTest';
+import {
+  compileBuilderDraftToWorkout,
+  createBuilderBlock,
+  createDefaultBuilderDraft,
+  serializeBuilderDraftToZwo,
+  workoutToBuilderDraft,
+} from './workoutBuilder';
 import { AUTO_PAUSE_DELAY_SEC, evaluateAutoPause } from './autoPause';
+import {
+  ErgSpiralAndRampController,
+  extendWorkoutStep,
+  PowerMatchController,
+  scaleGradeByTrainerDifficulty,
+} from './ergControl';
+import {
+  encodeFtmsSimulationParameters,
+  encodeFtmsTargetResistance,
+  FTMS_OP_SET_INDOOR_BIKE_SIM,
+  FTMS_OP_SET_TARGET_RESISTANCE,
+} from '../devices/bleHardening';
 import { evaluateWorkoutAtTime, RollingPowerBuffer, calculateLiveTss } from './workoutEngine';
 import { WorkoutWallClock } from './workoutClock';
 import { clampFtp, WorkoutEngine, WorkerLike } from '../logic/WorkoutEngine';
@@ -111,6 +138,14 @@ import {
   ROAD_PROFILE_COUNT,
   ROAD_SEGMENT_Z,
 } from '../world/roadShaderHelpers';
+import {
+  computeCrossMonorailTrainX,
+  computeLandmarkTowerPose,
+  computeParallelMonorailTrainZ,
+  MONORAIL_CROSS_VIADUCT_Y,
+  MONORAIL_PARALLEL_Y,
+  resolveBuildingArchitecture,
+} from '../world/cityArchitecture';
 import type {
   WorkoutEngineWorkerCommand,
   WorkoutEngineWorkerEvent,
@@ -132,6 +167,7 @@ import {
   BIKE_LINE_ART_POINTS,
   buildActiveGpsRoute,
   compileGpsRoute,
+  findNextRouteSummit,
   getGpsRouteCategory,
   getGpsRoutePresetsByCategory,
   getGpsRoutePreviewPoints,
@@ -139,12 +175,15 @@ import {
   isValidGpsRoutePresetId,
   MAX_IN_GAME_CURVATURE,
   sampleCompiledRouteCurvature,
+  sampleCompiledRouteElevation,
   sampleCompiledRouteGps,
+  sampleCompiledRouteGrade,
   sampleCompiledRouteProgress,
   sampleRouteTraversal,
 } from '../recording/gpsRoutes';
 import { BUILT_IN_LINE_ART_ROUTES } from '../recording/gpsLineArtCatalog';
 import { F1_TRACK_ROUTES } from '../recording/f1TracksCatalog';
+import { REAL_WORLD_CLIMB_ROUTES } from '../recording/realWorldClimbs';
 import { verifyStravaUploadAccess } from '../server/uploadAuth';
 import { parseGpsTrackXml } from '../recording/gpsTrackParser';
 import { traceLineDrawingRgba } from '../recording/lineArtTracer';
@@ -659,6 +698,21 @@ test('Free Ride ERG target stays strictly within selected zone range and support
       }
     }
   }
+
+  // Pressing +5W while already at top of Z4 jumps to bottom of Z5
+  const z4Range = getZoneWattRange(4, ftp);
+  const z5Range = getZoneWattRange(5, ftp);
+  const z4TopOffset = z4Range.maxWatts - z4Range.midWatts;
+  const jumped = stepFreeRideWatts(4, ftp, z4TopOffset, 5);
+  assert.equal(jumped.zone, 5);
+  assert.equal(jumped.centerWatts, z5Range.minWatts);
+
+  // Pressing +5W while already at top of Z7 stays clamped at Z7 max
+  const z7Range = getZoneWattRange(7, ftp);
+  const z7TopOffset = z7Range.maxWatts - z7Range.midWatts;
+  const stayed = stepFreeRideWatts(7, ftp, z7TopOffset, 5);
+  assert.equal(stayed.zone, 7);
+  assert.equal(stayed.centerWatts, z7Range.maxWatts);
 });
 
 test('Auto-Pause triggers after 5 consecutive seconds of 0W/0rpm, resets on pedalling, and respects toggle', () => {
@@ -2529,10 +2583,10 @@ test('38. GitHub workouts folder tree, nested sub-folders, strict folder isolati
   assert.equal(resolveInitialActiveWorkout(allLibrary, gorby.id).id, gorby.id);
   assert.equal(resolveInitialActiveWorkout(allLibrary, 'non-existent-id').id, allLibrary[0].id);
 
-  // 6) Last Ridden: DDMMYYYY formatting & backfill from SavedRide history
+  // 6) Last Ridden: DD-MM-YYYY formatting & backfill from SavedRide history
   const sampleDate = new Date(2026, 10, 5, 14, 30, 0).getTime(); // 05 Nov 2026
-  assert.equal(formatLastRiddenDate(sampleDate), '05112026');
-  assert.equal(formatLastRiddenLabel(sampleDate), 'Last Ridden: 05112026');
+  assert.equal(formatLastRiddenDate(sampleDate), '05-11-2026');
+  assert.equal(formatLastRiddenLabel(sampleDate), 'Last Ridden: 05-11-2026');
   assert.equal(formatLastRiddenLabel(null), 'Last Ridden: Never');
 
   const olderTs = new Date(2026, 9, 12, 8, 0, 0).getTime();
@@ -2546,7 +2600,7 @@ test('38. GitHub workouts folder tree, nested sub-folders, strict folder isolati
     allLibrary
   );
   assert.equal(merged[gorby.id], newerTs);
-  assert.equal(formatLastRiddenLabel(merged[gorby.id]), 'Last Ridden: 28112026');
+  assert.equal(formatLastRiddenLabel(merged[gorby.id]), 'Last Ridden: 28-11-2026');
   assert.equal(merged['freeride-session'], undefined);
 });
 
@@ -2631,9 +2685,15 @@ test('GPS Art routes are organized into 3 categories (Real World, GPS Line Art w
     ['real-world', 'gps-line-art', 'f1-tracks']
   );
 
-  // Real World Routes: Ura-shima Loop + Imported GPX/TCX Route
+  // Real World Routes: Ura-shima Loop + 3 Iconic Real-World Climbs + Imported GPX/TCX Route
   const realWorld = getGpsRoutePresetsByCategory('real-world');
-  assert.deepEqual(realWorld.map((r) => r.id), ['urashima-loop', 'custom-gpx']);
+  assert.deepEqual(realWorld.map((r) => r.id), [
+    'urashima-loop',
+    'box-hill-climb',
+    'alpe-dhuez',
+    'mont-ventoux',
+    'custom-gpx',
+  ]);
   assert.equal(getGpsRouteCategory('urashima-loop'), 'real-world');
   assert.equal(getGpsRouteCategory('custom-gpx'), 'real-world');
   assert.equal(buildActiveGpsRoute({ presetId: 'urashima-loop', targetDistanceKm: 15 }), null);
@@ -3185,5 +3245,394 @@ test('parseGpsTrackXml imports .gpx and .tcx routes with authentic distance, clo
   assert.equal(rteParsed.name, 'Coast Route');
   assert.ok(rteParsed.distanceKm > 2.0);
 });
+
+test('Real GPX elevation profiles, summit arch detection, 3D climb geometry, and Free Ride Grade Sim work end-to-end', () => {
+  // 1) Built-in Real World climbs compile with real elevation LUTs, positive climbing grade, and KOM summits
+  assert.ok(REAL_WORLD_CLIMB_ROUTES.length >= 3);
+  const alpe = buildActiveGpsRoute({ presetId: 'alpe-dhuez', targetDistanceKm: 15 });
+  assert.ok(alpe, 'Expected Alpe d Huez compiled route');
+  assert.equal(alpe.hasElevation, true);
+  assert.ok(alpe.elevationGainM > 900, `Expected >900m gain on Alpe d'Huez, got ${alpe.elevationGainM}`);
+  assert.ok(alpe.summits.length >= 1, 'Expected at least 1 summit arch on Alpe d Huez');
+
+  const baseEle = sampleCompiledRouteElevation(alpe, 0);
+  const midEle = sampleCompiledRouteElevation(alpe, alpe.totalLengthM * 0.5);
+  const topEle = sampleCompiledRouteElevation(alpe, alpe.totalLengthM * 0.98);
+  assert.ok(midEle > baseEle + 350, `Expected mid elevation (${midEle}) > base (${baseEle}) + 350m`);
+  assert.ok(topEle > midEle + 350, `Expected summit elevation (${topEle}) > mid (${midEle}) + 350m`);
+
+  const midGrade = sampleCompiledRouteGrade(alpe, alpe.totalLengthM * 0.5);
+  assert.ok(midGrade > 0.04 && midGrade < 0.16, `Expected realistic Alpine grade, got ${(midGrade * 100).toFixed(1)}%`);
+
+  // Upcoming summit detection finds a summit ahead of rider
+  const nextSummit = findNextRouteSummit(alpe, alpe.totalLengthM - 450);
+  assert.ok(nextSummit, 'Expected approaching summit ahead');
+  assert.ok(nextSummit.distanceAheadM > 0 && nextSummit.distanceAheadM <= 800);
+
+  // 2) sampleRoadAtZ rises visibly ahead when riding a real-elevation GPX climb
+  const rt = createWorldRuntime();
+  rt.gpsRoute = alpe;
+  rt.distance = alpe.totalLengthM * 0.4;
+  updateRoadCurveLut(rt);
+  const nearRoad = sampleRoadAtZ(rt.distance, 0, { x: 0, y: 0, slopeX: 0, slopeY: 0 }, null, 0, null, rt);
+  const farRoad = sampleRoadAtZ(rt.distance, -100, { x: 0, y: 0, slopeX: 0, slopeY: 0 }, null, 0, null, rt);
+  assert.ok(
+    farRoad.y > nearRoad.y + 3,
+    `Expected visible 3D road climb ahead on Alpe d'Huez (farY=${farRoad.y.toFixed(2)}, nearY=${nearRoad.y.toFixed(2)})`
+  );
+
+  // 3) Imported GPX track preserves aligned elevationsM array and detects a summit peak
+  const climbGpx = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1">
+  <trk><name>Summit Ridge</name><trkseg>
+    <trkpt lat="45.0000" lon="6.0000"><ele>100</ele></trkpt>
+    <trkpt lat="45.0050" lon="6.0000"><ele>160</ele></trkpt>
+    <trkpt lat="45.0100" lon="6.0000"><ele>245</ele></trkpt>
+    <trkpt lat="45.0150" lon="6.0000"><ele>180</ele></trkpt>
+    <trkpt lat="45.0200" lon="6.0000"><ele>110</ele></trkpt>
+  </trkseg></trk>
+</gpx>`;
+  const parsed = parseGpsTrackXml(climbGpx, 'summit_ridge.gpx');
+  assert.ok(parsed.elevationsM && parsed.elevationsM.length === parsed.points.length);
+  const compiledRidge = buildActiveGpsRoute({
+    presetId: 'custom-gpx',
+    targetDistanceKm: 15,
+    customGpxName: parsed.name,
+    customGpxPoints: parsed.points,
+    customGpxElevationsM: parsed.elevationsM,
+    customGpxDistanceKm: parsed.distanceKm,
+    customGpxClosedLoop: parsed.closedLoop,
+    customGpxOriginLat: parsed.originLat,
+    customGpxOriginLon: parsed.originLon,
+  });
+  assert.ok(compiledRidge && compiledRidge.hasElevation);
+  assert.ok(compiledRidge.summits.length >= 1, 'Expected summit crest detected on imported GPX ridge');
+
+  // 4) Free Ride Grade Sim scales watts up on climbs and eases off on descents
+  const ftp = 280;
+  const flatW = computeGradeSimTargetWatts(0, ftp, 0);
+  const climbW = computeGradeSimTargetWatts(0.08, ftp, 0);
+  const steepClimbW = computeGradeSimTargetWatts(0.14, ftp, 0);
+  const descentW = computeGradeSimTargetWatts(-0.06, ftp, 0);
+  assert.ok(descentW < flatW && flatW < climbW && climbW < steepClimbW);
+  assert.equal(computeGradeSimTargetWatts(0, ftp, 25), flatW + 25);
+});
+
+test('Dedicated FTP Ramp Test calibrates exact +20W/min steps and computes 75% of best 1-minute power as FTP', () => {
+  // Exact wattage calibration across arbitrary current FTPs (e.g. 215W, 315W)
+  for (const ftp of [215, 315]) {
+    const workout = buildFtpRampTestWorkout(ftp);
+    assert.equal(workout.id, FTP_RAMP_TEST_ID);
+    assert.equal(isFtpRampTestWorkout(workout.id), true);
+    assert.equal(workout.timeline[0].duration, 300); // 5 min warmup
+    assert.equal(getTargetWatts(workout.timeline[0].powerLow, ftp, 0), 100);
+    // Step 1 = 100W, Step 2 = 120W, Step 3 = 140W, Step 11 = 300W
+    assert.equal(getTargetWatts(workout.timeline[1].powerLow, ftp, 0), 100);
+    assert.equal(getTargetWatts(workout.timeline[2].powerLow, ftp, 0), 120);
+    assert.equal(getTargetWatts(workout.timeline[3].powerLow, ftp, 0), 140);
+    assert.equal(getTargetWatts(workout.timeline[11].powerLow, ftp, 0), 300);
+  }
+
+  // Simulate riding warmup + ramp steps peaking at 360W for 60s -> 75% of 360W = 270W FTP
+  const samples: Array<{ elapsedSec: number; power: number }> = [];
+  let sec = 1;
+  for (let stepWatts = 100; stepWatts <= 360; stepWatts += 20) {
+    for (let s = 0; s < 60; s++) {
+      samples.push({ elapsedSec: sec++, power: stepWatts });
+    }
+  }
+  const result = calculateRampTestFtp(samples, 250);
+  assert.equal(result.validTest, true);
+  assert.equal(result.best1MinPower, 360);
+  assert.equal(result.estimatedFtp, 270);
+  assert.equal(result.deltaWatts, 20);
+
+  // Too short (< 60s) returns validTest: false
+  const shortResult = calculateRampTestFtp(samples.slice(0, 30), 250);
+  assert.equal(shortResult.validTest, false);
+  assert.equal(shortResult.hasFullMinute, false);
+});
+
+test('Visual Workout Builder serializes valid .ZWO XML and round-trips all 6 block types losslessly', () => {
+  const draft = createDefaultBuilderDraft('Custom/Builder');
+  draft.name = 'Synthwave Mixed Session';
+  draft.blocks = [
+    createBuilderBlock('warmup'),
+    createBuilderBlock('steady'),
+    createBuilderBlock('intervals'),
+    createBuilderBlock('ramp'),
+    createBuilderBlock('freeride'),
+    createBuilderBlock('cooldown'),
+  ];
+  draft.blocks[1].cadence = 92;
+
+  const xml = serializeBuilderDraftToZwo(draft);
+  assert.ok(xml.includes('<Warmup '));
+  assert.ok(xml.includes('<SteadyState '));
+  assert.ok(xml.includes('Cadence="92"'));
+  assert.ok(xml.includes('<IntervalsT '));
+  assert.ok(xml.includes('<Ramp '));
+  assert.ok(xml.includes('<FreeRide '));
+  assert.ok(xml.includes('<Cooldown '));
+
+  const compiled = compileBuilderDraftToWorkout(draft, 'custom-roundtrip-test');
+  assert.equal(compiled.id, 'custom-roundtrip-test');
+  assert.equal(compiled.name, 'Synthwave Mixed Session');
+  assert.equal(compiled.folderPath, 'Custom/Builder');
+  assert.equal(compiled.isCustom, true);
+  assert.equal(compiled.tree.length, 6);
+  assert.ok(compiled.totalDuration > 2000);
+  assert.ok(compiled.estimatedTss > 0);
+
+  // Round-trip back into editable draft (preserving ID for custom edits, dropping ID when cloning)
+  const editDraft = workoutToBuilderDraft(compiled, false);
+  assert.equal(editDraft.id, 'custom-roundtrip-test');
+  assert.equal(editDraft.blocks.length, 6);
+  assert.equal(editDraft.blocks[0].type, 'warmup');
+  assert.equal(editDraft.blocks[1].type, 'steady');
+  assert.equal(editDraft.blocks[1].cadence, 92);
+  assert.equal(editDraft.blocks[2].type, 'intervals');
+  assert.equal(editDraft.blocks[3].type, 'ramp');
+  assert.equal(editDraft.blocks[4].type, 'freeride');
+  assert.equal(editDraft.blocks[5].type, 'cooldown');
+
+  const clonedDraft = workoutToBuilderDraft(compiled, true);
+  assert.equal(clonedDraft.id, undefined);
+  assert.equal(clonedDraft.name, 'Synthwave Mixed Session (Custom)');
+});
+
+test('FTMS 0x04 Resistance & 0x11 Grade Simulation encoders produce spec-compliant little-endian payloads', () => {
+  const r50 = encodeFtmsTargetResistance(50);
+  assert.equal(r50.byteLength, 2);
+  assert.equal(r50[0], FTMS_OP_SET_TARGET_RESISTANCE);
+  assert.equal(r50[1], 50);
+
+  const rClampHi = encodeFtmsTargetResistance(140);
+  assert.equal(rClampHi[1], 100);
+  const rClampLo = encodeFtmsTargetResistance(-10);
+  assert.equal(rClampLo[1], 0);
+
+  const simUp = encodeFtmsSimulationParameters(6.5);
+  assert.equal(simUp.byteLength, 7);
+  assert.equal(simUp[0], FTMS_OP_SET_INDOOR_BIKE_SIM);
+  const upView = new DataView(simUp.buffer);
+  assert.equal(upView.getInt16(1, true), 0);
+  assert.equal(upView.getInt16(3, true), 650);
+  assert.equal(upView.getUint8(5), 40);
+  assert.equal(upView.getUint8(6), 51);
+
+  const simDown = encodeFtmsSimulationParameters(-4.25);
+  assert.equal(new DataView(simDown.buffer).getInt16(3, true), -425);
+
+  assert.equal(scaleGradeByTrainerDifficulty(8, 50), 4);
+  assert.equal(scaleGradeByTrainerDifficulty(8, 100), 8);
+  assert.equal(scaleGradeByTrainerDifficulty(8, 0), 0);
+  assert.equal(scaleGradeByTrainerDifficulty(-8, 50), -2);
+  assert.equal(scaleGradeByTrainerDifficulty(-8, 100), -4);
+});
+
+test('ErgSpiralAndRampController eases resistance on low-cadence stalls and softly ramps large upward jumps', () => {
+  const ctrl = new ErgSpiralAndRampController();
+  ctrl.reset(120);
+
+  const r1 = ctrl.step({
+    desiredTargetWatts: 250,
+    cadenceRpm: 88,
+    dtSec: 0.5,
+    spiralProtectionEnabled: true,
+    softRampEnabled: true,
+  });
+  assert.equal(r1.softRampActive, true);
+  assert.equal(r1.spiralEasingActive, false);
+  assert.ok(r1.commandedWatts > 120 && r1.commandedWatts < 250);
+
+  const rDone = ctrl.step({
+    desiredTargetWatts: 250,
+    cadenceRpm: 88,
+    dtSec: 2.0,
+    spiralProtectionEnabled: true,
+    softRampEnabled: true,
+  });
+  assert.equal(rDone.softRampActive, false);
+  assert.equal(rDone.commandedWatts, 250);
+
+  for (let i = 0; i < 2; i++) {
+    const pre = ctrl.step({
+      desiredTargetWatts: 250,
+      cadenceRpm: 38,
+      dtSec: 1.0,
+      spiralProtectionEnabled: true,
+      softRampEnabled: true,
+    });
+    assert.equal(pre.spiralEasingActive, false);
+  }
+  const eased = ctrl.step({
+    desiredTargetWatts: 250,
+    cadenceRpm: 38,
+    dtSec: 1.0,
+    spiralProtectionEnabled: true,
+    softRampEnabled: true,
+  });
+  assert.equal(eased.spiralEasingActive, true);
+  assert.equal(eased.commandedWatts, 138);
+
+  const rec1 = ctrl.step({
+    desiredTargetWatts: 250,
+    cadenceRpm: 62,
+    dtSec: 1.0,
+    spiralProtectionEnabled: true,
+    softRampEnabled: true,
+  });
+  assert.equal(rec1.spiralEasingActive, false);
+  assert.equal(rec1.softRampActive, true);
+  assert.ok(rec1.commandedWatts > 138 && rec1.commandedWatts < 250);
+
+  const drop = ctrl.step({
+    desiredTargetWatts: 110,
+    cadenceRpm: 85,
+    dtSec: 0.5,
+    spiralProtectionEnabled: true,
+    softRampEnabled: true,
+  });
+  assert.equal(drop.softRampActive, false);
+  assert.equal(drop.commandedWatts, 110);
+});
+
+test('PowerMatchController converges closed-loop ERG offset, respects deadband/clamp, and freezes on low cadence', () => {
+  const pm = new PowerMatchController();
+
+  let offset = 0;
+  for (let i = 0; i < 25; i++) {
+    offset = pm.update({
+      enabled: true,
+      externalConnected: true,
+      externalPowerW: 200,
+      trainerPowerW: 220,
+      cadenceRpm: 88,
+    });
+  }
+  assert.ok(offset >= 18 && offset <= 21, `Expected offset ~+20W, got ${offset}`);
+  assert.equal(pm.applyToTarget(200), 200 + offset);
+
+  const frozenDeadband = pm.update({
+    enabled: true,
+    externalConnected: true,
+    externalPowerW: 200,
+    trainerPowerW: 202,
+    cadenceRpm: 88,
+  });
+  assert.equal(frozenDeadband, offset);
+
+  const frozenCadence = pm.update({
+    enabled: true,
+    externalConnected: true,
+    externalPowerW: 100,
+    trainerPowerW: 180,
+    cadenceRpm: 25,
+  });
+  assert.equal(frozenCadence, offset);
+
+  let clampedNeg = 0;
+  for (let i = 0; i < 40; i++) {
+    clampedNeg = pm.update({
+      enabled: true,
+      externalConnected: true,
+      externalPowerW: 350,
+      trainerPowerW: 150,
+      cadenceRpm: 90,
+    });
+  }
+  assert.equal(clampedNeg, -60);
+});
+
+test('extendWorkoutStep & WorkoutEngine.extendCurrentStep extend active step live without resetting elapsed time', () => {
+  const workout = parseZwoWorkout(BUILT_IN_HIIT_ZWO, 'extend-live-test');
+  const origDur = workout.totalDuration;
+  const step0Orig = workout.timeline[0].duration;
+  const step1OrigStart = workout.timeline[1].startTime;
+
+  const extended = extendWorkoutStep(workout, 0, 300);
+  assert.equal(extended.totalDuration, origDur + 300);
+  assert.equal(extended.timeline[0].duration, step0Orig + 300);
+  assert.equal(extended.timeline[0].endTime, step0Orig + 300);
+  assert.equal(extended.timeline[1].startTime, step1OrigStart + 300);
+  if (extended.tree[0].type === 'step') {
+    assert.equal(extended.tree[0].duration, step0Orig + 300);
+  }
+
+  const engine = new WorkoutEngine(workout, { ftp: 250, useWorker: false });
+  engine.seek(60);
+  const before = engine.getSnapshot();
+  assert.ok(before);
+  const res = engine.extendCurrentStep(300);
+  assert.ok(res && res.snapshot);
+  assert.equal(engine.getElapsedSec(), 60);
+  assert.equal(res.workout.totalDuration, origDur + 300);
+  assert.equal(res.snapshot.stepRemainingSec, before.stepRemainingSec + 300);
+});
+
+test('Landmark Tower approaches smoothly with workout progress, buildings feature stepped roofs/antennas/neon signs, monorail clears signs, and matte/mute fixes apply', () => {
+  // 1) Landmark Tower approaches monotonically from far horizon (-224m) to close (-28m)
+  const startPose = computeLandmarkTowerPose(0, 2, 0);
+  const midPose = computeLandmarkTowerPose(0.5, 2, 0);
+  const endPose = computeLandmarkTowerPose(1.0, 2, 0);
+  const postFinishPose = computeLandmarkTowerPose(1.0, 2, 0, 12);
+
+  assert.equal(startPose.z, -224);
+  assert.ok(midPose.z > startPose.z && midPose.z < endPose.z, 'Tower should steadily approach mid-workout');
+  assert.equal(endPose.z, -28);
+  assert.equal(postFinishPose.z, -16);
+  assert.ok(startPose.lateralOffset >= 28 && endPose.lateralOffset >= 35, 'Tower stays clear of buildings & road');
+
+  // 2) Varied building architecture breaks up repeating box walls
+  const classic = getNeonCityBuildingLayout('classic');
+  const archList = classic.seeds.map((seed, i) => ({ seed, arch: resolveBuildingArchitecture(i, seed) }));
+  const steppedCount = archList.filter((a) => a.arch.step1 !== null).length;
+  const doubleSteppedCount = archList.filter((a) => a.arch.step2 !== null).length;
+  const slantedCount = archList.filter((a) => a.arch.slant !== null).length;
+  const antennaCount = archList.filter((a) => a.arch.hasAntenna).length;
+  const beaconCount = archList.filter((a) => a.arch.hasBeacon).length;
+  const signCount = archList.filter((a) => a.arch.sign !== null).length;
+  const bladeCount = archList.filter((a) => a.arch.sign?.placement === 'blade').length;
+  const rooftopSignCount = archList.filter((a) => a.arch.sign?.placement === 'rooftop').length;
+
+  assert.ok(steppedCount >= 35, `Expected many stepped rooftops, got ${steppedCount}`);
+  assert.ok(doubleSteppedCount >= 12, `Expected multi-tier stepped crowns, got ${doubleSteppedCount}`);
+  assert.ok(slantedCount >= 10, `Expected slanted crowns, got ${slantedCount}`);
+  assert.ok(antennaCount >= 25 && beaconCount >= 15, 'Expected rooftop antennas & aviation beacons');
+  assert.ok(signCount >= 16 && bladeCount >= 4 && rooftopSignCount >= 6, 'Expected blade & rooftop neon signs');
+
+  // Left-side blade signs must stay clear above the parallel monorail envelope (y >= 16.5m bottom)
+  for (const { seed, arch } of archList) {
+    if (seed.side === -1 && arch.sign?.placement === 'blade') {
+      const bottomY = arch.sign.mountY - arch.sign.height * 0.5;
+      assert.ok(bottomY >= 16.0, `Left-side blade sign bottom (${bottomY}) should clear monorail`);
+    }
+  }
+
+  // 3) Overhead monorail clears Finish Sign (~8.4m) & animates smoothly
+  assert.ok(MONORAIL_PARALLEL_Y >= 11.0, 'Parallel monorail must clear Finish Sign & gates');
+  assert.ok(MONORAIL_CROSS_VIADUCT_Y >= 13.0, 'Cross-avenue skybridge must clear Finish Sign & gates');
+  const z0 = computeParallelMonorailTrainZ(0, 0);
+  const z1 = computeParallelMonorailTrainZ(2, 20);
+  assert.notEqual(z0, z1, 'Parallel monorail train advances over time');
+  const cx0 = computeCrossMonorailTrainX(0, 0);
+  const cx1 = computeCrossMonorailTrainX(1.5, 0);
+  assert.notEqual(cx0, cx1, 'Cross-avenue monorail train glides across skybridge');
+
+  // 4) Matte buildings (roughness=1, metalness=0) & mute button muting countdown pips
+  const scenerySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/world/SceneryThemes.tsx'), 'utf8');
+  assert.ok(
+    scenerySrc.includes('roughness={1}') && scenerySrc.includes('metalness={0}'),
+    'Neon City buildings must use matte roughness={1} and metalness={0}'
+  );
+  const audioSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/audio/SynthwaveAudioBridge.tsx'), 'utf8');
+  assert.ok(
+    audioSrc.includes('!audioMuted &&') && audioSrc.includes('!s.audioMuted && s.intervalBeepsEnabled'),
+    'Global Mute button must silence both 3-2-1 countdown pips and GO tone'
+  );
+});
+
+
 
 

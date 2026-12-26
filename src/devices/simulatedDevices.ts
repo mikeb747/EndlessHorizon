@@ -90,6 +90,24 @@ export class SimulatedTrainer implements TrainerDevice {
     }
   }
 
+  async setTargetResistance(resistancePct: number): Promise<void> {
+    const pct = Math.max(0, Math.min(100, Number.isFinite(resistancePct) ? resistancePct : 30));
+    // Realistic virtual resistance curve: 0% => 80 W spin, 50% => 240 W, 100% => 460 W
+    this.targetWatts = Math.round(80 + Math.pow(pct / 100, 1.15) * 380);
+    if (this.status.status === 'connected') {
+      this.isPedaling = true;
+    }
+  }
+
+  async setSimulationParameters(gradePct: number): Promise<void> {
+    const clamped = Math.max(-15, Math.min(20, Number.isFinite(gradePct) ? gradePct : 0));
+    // Realistic grade response in simulation: flat ~185W, +8% ~310W, -5% ~115W
+    this.targetWatts = Math.max(75, Math.min(520, Math.round(185 + clamped * 16)));
+    if (this.status.status === 'connected') {
+      this.isPedaling = true;
+    }
+  }
+
   onTelemetry(listener: (data: TrainerTelemetry) => void): () => void {
     this.telemetryListeners.add(listener);
     return () => this.telemetryListeners.delete(listener);

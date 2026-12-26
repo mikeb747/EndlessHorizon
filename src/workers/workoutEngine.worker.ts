@@ -25,7 +25,8 @@ export type WorkoutEngineWorkerCommand =
   | { type: 'PAUSE' }
   | { type: 'STOP' }
   | { type: 'SEEK'; elapsedSec: number }
-  | { type: 'SET_CONFIG'; ftp?: number; intensityOffsetPct?: number };
+  | { type: 'SET_CONFIG'; ftp?: number; intensityOffsetPct?: number }
+  | { type: 'UPDATE_TIMELINE'; timeline: FlattenedStep[]; totalDuration: number };
 
 export type WorkoutEngineWorkerEvent =
   | {
@@ -241,6 +242,13 @@ self.onmessage = (event: MessageEvent<WorkoutEngineWorkerCommand>) => {
       if (typeof msg.intensityOffsetPct === 'number') {
         intensityOffsetPct = msg.intensityOffsetPct;
       }
+      break;
+    }
+
+    case 'UPDATE_TIMELINE': {
+      timeline = msg.timeline;
+      totalDuration = msg.totalDuration;
+      wallClock.setTotalDuration(totalDuration);
       break;
     }
   }

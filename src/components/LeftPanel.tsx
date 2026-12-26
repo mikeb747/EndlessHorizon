@@ -7,6 +7,7 @@ import {
   Flame,
   ListChecks,
   Minus,
+  Mountain,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -76,13 +77,22 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
   const freeRideZone = useAppStore((s) => s.freeRideZone);
   const freeRideOffsetWatts = useAppStore((s) => s.freeRideOffsetWatts);
   const freeRideTargetWatts = useAppStore((s) => s.freeRideTargetWatts);
+  const freeRideGradeSimEnabled = useAppStore((s) => s.freeRideGradeSimEnabled);
+  const trainerDifficultyPct = useAppStore((s) => s.trainerDifficultyPct);
+  const activeGpsRoute = useAppStore((s) => s.activeGpsRoute);
   const jumpToStep = useAppStore((s) => s.jumpToStep);
+  const extendCurrentStep = useAppStore((s) => s.extendCurrentStep);
   const setFreeRideZone = useAppStore((s) => s.setFreeRideZone);
+  const toggleFreeRideGradeSim = useAppStore((s) => s.toggleFreeRideGradeSim);
   const adjustFreeRideWatts = useAppStore((s) => s.adjustFreeRideWatts);
   const resetFreeRideOffset = useAppStore((s) => s.resetFreeRideOffset);
 
   const isFreeRide = rideMode === 'freeride';
   const freeRideRange = clampFreeRideCenterWatts(freeRideZone, ftp, freeRideOffsetWatts);
+  const activeStepKind = activeSnapshot?.step.kind;
+  const extendSecAmount =
+    activeStepKind === 'warmup' || activeStepKind === 'cooldown' ? 300 : 60;
+  const extendLabel = extendSecAmount === 300 ? '+5m' : '+1m';
 
   const [nowText, setNowText] = useState(() => formatTimeOfDay(new Date()));
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
@@ -147,7 +157,7 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
             jumpToStep(node.stepIndex);
             onStepClick?.();
           }}
-          className="w-full text-left px-3 py-2.5 min-h-[46px] flex flex-col gap-1 focus-visible:outline-2 focus-visible:outline-cyan-400"
+          className="w-full text-left px-2 py-1.5 min-h-[42px] flex flex-col gap-1 focus-visible:outline-2 focus-visible:outline-cyan-400"
         >
           <div className="flex items-center justify-between gap-2 leading-snug">
             <div className="flex items-center gap-2 min-w-0">
@@ -216,7 +226,7 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
         }`}
       >
         {/* Group Header Row */}
-        <div className="flex items-center justify-between gap-1 px-2.5 py-2 min-h-[46px]">
+        <div className="flex items-center justify-between gap-1 px-1.5 py-1 min-h-[42px]">
           <button
             type="button"
             onClick={() => toggleGroup(node.id)}
@@ -260,7 +270,7 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
 
         {/* Nested Child Steps inside { ... } */}
         {!isCollapsed && (
-          <div className="pl-5 pr-2.5 pb-2.5 space-y-1.5">
+          <div className="pl-4 pr-1.5 pb-1.5 space-y-1">
             {node.childrenTemplate.map((child, idx) => {
               const childZone = getPowerZone(child.powerLow);
               const isChildActive = isGroupActive && activeChildIdx === idx;
@@ -277,7 +287,7 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
                     jumpToStep(targetStepIdx);
                     onStepClick?.();
                   }}
-                  className={`w-full text-left rounded px-2.5 py-2 border transition-colors ${
+                  className={`w-full text-left rounded px-1.5 py-1.5 border transition-colors ${
                     isChildActive
                       ? 'bg-[#20164a] border-cyan-300/90'
                       : 'bg-[#09081c]/90 border-slate-700/70 hover:border-cyan-400/60'
@@ -325,10 +335,10 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
   };
 
   return (
-    <div className="flex flex-col gap-2 h-full min-h-0">
+    <div className="flex flex-col gap-1 h-full min-h-0">
       {/* Box 1: Top-Left Corner Session Stats Box (Time of Day, TSS, Calories, Elapsed, Remaining/Distance) */}
       <section
-        className="neon-frame-cyan rounded-lg px-3.5 py-2.5 shrink-0 space-y-2"
+        className="neon-frame-cyan rounded-lg px-2 py-1.5 shrink-0 space-y-1"
         aria-label="Session Statistics"
       >
         <div className="flex items-center justify-between gap-2 pb-0.5">
@@ -343,29 +353,20 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
           </span>
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <div className="hud-stat-label font-semibold tracking-[0.05em] text-slate-200">
-              TSS
-            </div>
-            <div
-              className="hud-stat-value font-extrabold tabular-nums text-cyan-200 leading-tight"
-              data-testid="stats-tss"
-            >
-              {liveTss.toFixed(1)}
-            </div>
+        <div className="flex items-baseline justify-between gap-2">
+          <div
+            className="hud-stat-value font-extrabold tabular-nums text-cyan-200 leading-tight whitespace-nowrap"
+            data-testid="stats-tss"
+          >
+            {liveTss > 9.9 ? Math.ceil(liveTss) : liveTss.toFixed(1)}{' '}
+            <span className="hud-step-meta font-semibold text-cyan-100/85">TSS</span>
           </div>
-          <div className="text-right">
-            <div className="hud-stat-label font-semibold tracking-[0.05em] text-slate-200">
-              Calories
-            </div>
-            <div
-              className="hud-stat-value font-extrabold tabular-nums text-pink-200 leading-tight"
-              data-testid="stats-calories"
-            >
-              {calories}{' '}
-              <span className="hud-step-meta font-semibold text-pink-100/85">kcal</span>
-            </div>
+          <div
+            className="hud-stat-value font-extrabold tabular-nums text-pink-200 leading-tight whitespace-nowrap text-right"
+            data-testid="stats-calories"
+          >
+            {calories}
+            <span className="hud-step-meta font-semibold text-pink-100/85">kcal</span>
           </div>
         </div>
 
@@ -398,28 +399,73 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
       {/* Box 2: Free Ride Zone & ERG Control OR Scrollable Workout Steps (never shrinks when graph toggles) */}
       {isFreeRide ? (
         <section
-          className="neon-frame-magenta rounded-lg p-2 flex-1 min-h-0 flex flex-col gap-2"
+          className="neon-frame-magenta rounded-lg p-1 flex-1 min-h-0 flex flex-col gap-1"
           aria-label="Free Ride Zone and ERG Target Control"
           data-testid="freeride-panel"
         >
-          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-pink-500/30 shrink-0">
+          <div className="flex items-center justify-between gap-2 px-1 pb-1 border-b border-pink-500/30 shrink-0">
             <span className="hud-label-sm font-bold tracking-[0.06em] text-pink-200 uppercase">
-              Free Ride Zone
+              {freeRideGradeSimEnabled ? 'Grade Sim' : 'Free Ride Zone'}
             </span>
             <span className="hud-step-meta font-bold text-cyan-200 tabular-nums">
-              ERG {freeRideTargetWatts} W
+              {freeRideGradeSimEnabled ? 'SIM' : 'ERG'} {freeRideTargetWatts} W
             </span>
           </div>
 
-          {/* Mid-Range ±5 W Adjuster */}
-          <div className="rounded-md bg-[#09071c] border border-cyan-500/40 p-2.5 shrink-0 space-y-2">
+          {/* Optional Grade Sim Toggle (follows real GPX climbs or rolling terrain slope) */}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={freeRideGradeSimEnabled}
+            onClick={toggleFreeRideGradeSim}
+            data-testid="toggle-freeride-grade-sim"
+            className={`w-full min-h-[40px] px-2 py-1.5 rounded-md border flex items-center justify-between gap-2 transition-colors shrink-0 ${
+              freeRideGradeSimEnabled
+                ? 'bg-amber-500/20 border-amber-300 text-amber-100 shadow-[0_0_10px_rgba(255,196,61,0.22)]'
+                : 'bg-[#09071c] border-cyan-500/35 text-slate-200 hover:border-amber-300/60'
+            }`}
+          >
+            <span className="flex items-center gap-1.5 min-w-0">
+              <Mountain
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  freeRideGradeSimEnabled ? 'text-amber-300' : 'text-cyan-300'
+                }`}
+              />
+              <span className="text-left leading-tight min-w-0">
+                <span className="block hud-step-meta font-bold uppercase tracking-wider truncate">
+                  Grade Sim
+                </span>
+                <span className="block text-[10px] text-slate-300/85 truncate">
+                  {activeGpsRoute?.hasElevation
+                    ? `GPX slope · ${trainerDifficultyPct}% diff`
+                    : `Terrain slope · ${trainerDifficultyPct}% diff`}
+                </span>
+              </span>
+            </span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[10px] font-display font-extrabold uppercase shrink-0 ${
+                freeRideGradeSimEnabled
+                  ? 'bg-amber-400 text-slate-950'
+                  : 'bg-slate-800 text-slate-400'
+              }`}
+            >
+              {freeRideGradeSimEnabled ? 'ON' : 'OFF'}
+            </span>
+          </button>
+
+          {/* Mid-Range / Grade-Sim Trim ±5 W Adjuster */}
+          <div className="rounded-md bg-[#09071c] border border-cyan-500/40 p-1.5 shrink-0 space-y-1">
             <div className="flex items-center justify-between hud-step-meta font-semibold text-slate-200">
-              <span>Center (±{FREE_RIDE_WATT_STEP}W)</span>
+              <span>
+                {freeRideGradeSimEnabled
+                  ? `Slope Trim (±${FREE_RIDE_WATT_STEP}W)`
+                  : `Center (±${FREE_RIDE_WATT_STEP}W)`}
+              </span>
               <button
                 type="button"
                 onClick={resetFreeRideOffset}
                 className="text-cyan-200 hover:text-white flex items-center gap-1 font-semibold"
-                aria-label="Reset mid-range wattage offset"
+                aria-label="Reset wattage offset"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 Reset
@@ -431,7 +477,7 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
                 type="button"
                 onClick={() => adjustFreeRideWatts(-FREE_RIDE_WATT_STEP)}
                 className="min-h-[48px] min-w-[58px] px-2 rounded-md bg-pink-500/18 border border-pink-300/70 text-pink-100 hover:bg-pink-500/30 hud-step-watts font-bold flex items-center justify-center gap-0.5 transition-colors"
-                aria-label="Decrease Free Ride center by 5 watts"
+                aria-label="Decrease Free Ride target by 5 watts"
                 data-testid="panel-freeride-down"
               >
                 <Minus className="w-3.5 h-3.5" />
@@ -443,11 +489,11 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
                   className="hud-stat-value font-extrabold tabular-nums text-white"
                   data-testid="panel-freeride-center"
                 >
-                  {freeRideRange.centerWatts} W
+                  {freeRideGradeSimEnabled ? `${freeRideTargetWatts} W` : `${freeRideRange.centerWatts} W`}
                 </span>
                 <span className="hud-step-meta font-semibold tabular-nums text-cyan-200">
-                  {freeRideRange.clampedOffsetWatts >= 0 ? '+' : ''}
-                  {freeRideRange.clampedOffsetWatts} W
+                  {(freeRideGradeSimEnabled ? freeRideOffsetWatts : freeRideRange.clampedOffsetWatts) >= 0 ? '+' : ''}
+                  {freeRideGradeSimEnabled ? freeRideOffsetWatts : freeRideRange.clampedOffsetWatts} W
                 </span>
               </div>
 
@@ -455,21 +501,17 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
                 type="button"
                 onClick={() => adjustFreeRideWatts(FREE_RIDE_WATT_STEP)}
                 className="min-h-[48px] min-w-[58px] px-2 rounded-md bg-cyan-500/18 border border-cyan-300/70 text-cyan-100 hover:bg-cyan-500/30 hud-step-watts font-bold flex items-center justify-center gap-0.5 transition-colors"
-                aria-label="Increase Free Ride center by 5 watts"
+                aria-label="Increase Free Ride target by 5 watts"
                 data-testid="panel-freeride-up"
               >
                 <Plus className="w-3.5 h-3.5" />
                 5W
               </button>
             </div>
-
-            <div className="hud-step-meta text-center text-slate-200 tabular-nums">
-              Range: <strong className="text-white">{freeRideRange.minWatts}–{freeRideRange.maxWatts} W</strong> (max 15%)
-            </div>
           </div>
 
           {/* 7 Touch-Friendly Zone Selector Buttons */}
-          <div className="synth-scroll flex-1 min-h-0 overflow-y-auto space-y-1.5 pr-1">
+          <div className="synth-scroll flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5">
             {ALL_ZONES.map((z) => {
               const info = COGGAN_ZONES[z];
               const range = getZoneWattRange(z, ftp);
@@ -482,7 +524,7 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
                     setFreeRideZone(z);
                     onStepClick?.();
                   }}
-                  className={`w-full min-h-[50px] px-2.5 py-2 rounded-md border text-left transition-colors flex items-center justify-between gap-2 ${
+                  className={`w-full min-h-[46px] px-1.5 py-1.5 rounded-md border text-left transition-colors flex items-center justify-between gap-2 ${
                     isSelected
                       ? 'bg-[#1a123d] border-2 text-white'
                       : 'bg-[#0d0b26]/90 border-slate-600/65 text-slate-100 hover:border-cyan-400/60'
@@ -521,21 +563,33 @@ function LeftPanelContent({ onStepClick }: LeftPanelContentProps) {
         </section>
       ) : (
         <section
-          className="neon-frame-magenta rounded-lg p-2.5 flex-1 min-h-0 flex flex-col"
+          className="neon-frame-magenta rounded-lg p-1.5 flex-1 min-h-0 flex flex-col"
           aria-label="Workout Steps"
         >
-          <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-pink-500/30 shrink-0">
-            <span className="hud-label-sm font-bold tracking-[0.06em] text-pink-200 uppercase">
+          <div className="flex items-center justify-between gap-1.5 px-1 pb-1 mb-1 border-b border-pink-500/30 shrink-0">
+            <span className="hud-label-sm font-bold tracking-[0.06em] text-pink-200 uppercase truncate">
               Workout Steps
             </span>
-            <span className="hud-step-meta font-semibold text-slate-200 tabular-nums">
-              {currentStepIndex + 1} / {activeWorkout.timeline.length}
-            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => extendCurrentStep(extendSecAmount)}
+                className="min-h-[26px] px-1.5 rounded bg-cyan-500/18 border border-cyan-400/65 text-cyan-100 hover:bg-cyan-500/30 font-display text-[10px] font-bold uppercase tracking-wider transition-colors"
+                aria-label={`Extend current step by ${extendSecAmount / 60} minutes`}
+                title={`Extend current step ${extendLabel} (X)`}
+                data-testid="btn-extend-step"
+              >
+                {extendLabel}
+              </button>
+              <span className="hud-step-meta font-semibold text-slate-200 tabular-nums">
+                {currentStepIndex + 1} / {activeWorkout.timeline.length}
+              </span>
+            </div>
           </div>
 
           <div
             ref={stepsListRef}
-            className="synth-scroll flex-1 min-h-0 overflow-y-auto space-y-1.5 pr-1"
+            className="synth-scroll flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5"
             data-testid="workout-steps-list"
           >
             {activeWorkout.tree.map((node: WorkoutTreeNode) =>
@@ -563,7 +617,7 @@ export function LeftPanel() {
       </aside>
 
       {/* Narrow Screen 56px Collapsible Icon Rail */}
-      <aside className="flex md:hidden flex-col items-center justify-between w-[56px] h-full shrink-0 neon-frame-cyan rounded-lg py-2 px-1">
+      <aside className="flex md:hidden flex-col items-center justify-between w-[56px] h-full shrink-0 neon-frame-cyan rounded-lg py-1 px-0.5">
         <button
           type="button"
           onClick={() => setLeftDrawerOpen(true)}

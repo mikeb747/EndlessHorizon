@@ -29,7 +29,7 @@ export function MiniProfileChart({
     <svg
       viewBox={`0 0 ${viewW} ${viewH}`}
       preserveAspectRatio="none"
-      className="w-full block rounded overflow-hidden bg-[#070516] border border-cyan-500/25"
+      className="w-full block rounded overflow-hidden bg-[#070516]/75 border border-cyan-500/25"
       style={{ height }}
       role="img"
       aria-label={`${workout.name} power profile`}

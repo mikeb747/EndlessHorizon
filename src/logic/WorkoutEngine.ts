@@ -4,6 +4,7 @@
  * communication for stable timing and ERG keep-alive heartbeats.
  */
 
+import { extendWorkoutStep } from '../core/ergControl';
 import { WorkoutWallClock } from '../core/workoutClock';
 import { ActiveStepSnapshot, evaluateWorkoutAtTime } from '../core/workoutEngine';
 import { getEffectiveFtp, getTargetWatts } from '../core/zones';
@@ -380,6 +381,31 @@ export class WorkoutEngine {
         ? this.snapshot.stepIndex
         : Math.max(0, this.snapshot.stepIndex - 1);
     return this.jumpToStep(targetIdx);
+  }
+
+  /**
+   * Extend the currently active workout step by `extraSec` seconds (e.g. +60s or +300s)
+   * live without pausing the workout clock.
+   */
+  public extendCurrentStep(extraSec: number): {
+    workout: ParsedWorkout;
+    snapshot: ActiveStepSnapshot | null;
+  } | null {
+    const stepIndex = this.snapshot?.stepIndex ?? 0;
+    if (stepIndex < 0 || stepIndex >= this.workout.timeline.length) return null;
+    const extended = extendWorkoutStep(this.workout, stepIndex, extraSec);
+    this.workout = extended;
+    this.fallbackClock.setTotalDuration(extended.totalDuration);
+    this.snapshot = this.evaluateAt(this.elapsedSec);
+    this.postToWorker({
+      type: 'UPDATE_TIMELINE',
+      timeline: extended.timeline,
+      totalDuration: extended.totalDuration,
+    });
+    return {
+      workout: extended,
+      snapshot: this.snapshot,
+    };
   }
 
   /**

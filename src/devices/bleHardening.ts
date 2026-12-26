@@ -10,10 +10,58 @@ export const BLE_WRITE_TIMEOUT_MS = 4_000;
 export const BLE_MAX_RETRIES = 3;
 
 export const FTMS_OP_REQUEST_CONTROL = 0x00;
+export const FTMS_OP_SET_TARGET_RESISTANCE = 0x04;
 export const FTMS_OP_SET_TARGET_POWER = 0x05;
 export const FTMS_OP_START_RESUME = 0x07;
 export const FTMS_OP_STOP_PAUSE = 0x08;
+export const FTMS_OP_SET_INDOOR_BIKE_SIM = 0x11;
 export const FTMS_OP_RESPONSE_CODE = 0x80;
+
+/**
+ * Encode FTMS Control Point 0x04 (Set Target Resistance Level) payload.
+ * Maps 0..100% resistance cleanly into the standard FTMS uint8 field (0..100).
+ */
+export function encodeFtmsTargetResistance(resistancePct: number): Uint8Array<ArrayBuffer> {
+  const clamped = Number.isFinite(resistancePct)
+    ? Math.max(0, Math.min(100, Math.round(resistancePct)))
+    : 0;
+  const buf = new ArrayBuffer(2);
+  const view = new DataView(buf);
+  view.setUint8(0, FTMS_OP_SET_TARGET_RESISTANCE);
+  view.setUint8(1, clamped);
+  return new Uint8Array(buf);
+}
+
+/**
+ * Encode FTMS Control Point 0x11 (Set Indoor Bike Simulation Parameters) payload (7 bytes):
+ * - Byte 0: OpCode 0x11
+ * - Bytes 1..2: Wind Speed (sint16 LE, 0.001 m/s)
+ * - Bytes 3..4: Grade (sint16 LE, 0.01% — e.g. +8.5% => 850)
+ * - Byte 5: Crr rolling resistance coefficient (uint8, 0.0001 — default 0.0040 => 40)
+ * - Byte 6: Cw wind resistance coefficient (uint8, 0.01 kg/m — default 0.51 => 51)
+ */
+export function encodeFtmsSimulationParameters(
+  gradePct: number,
+  options?: { windSpeedMps?: number; crr?: number; cw?: number }
+): Uint8Array<ArrayBuffer> {
+  const clampedGrade = Number.isFinite(gradePct)
+    ? Math.max(-40, Math.min(40, gradePct))
+    : 0;
+  const windMps = Number.isFinite(options?.windSpeedMps)
+    ? Math.max(-30, Math.min(30, options!.windSpeedMps!))
+    : 0;
+  const crr = Number.isFinite(options?.crr) ? Math.max(0, Math.min(0.025, options!.crr!)) : 0.004;
+  const cw = Number.isFinite(options?.cw) ? Math.max(0, Math.min(2.5, options!.cw!)) : 0.51;
+
+  const buf = new ArrayBuffer(7);
+  const view = new DataView(buf);
+  view.setUint8(0, FTMS_OP_SET_INDOOR_BIKE_SIM);
+  view.setInt16(1, Math.round(windMps * 1000), true);
+  view.setInt16(3, Math.round(clampedGrade * 100), true);
+  view.setUint8(5, Math.max(0, Math.min(255, Math.round(crr * 10000))));
+  view.setUint8(6, Math.max(0, Math.min(255, Math.round(cw * 100))));
+  return new Uint8Array(buf);
+}
 
 export const FTMS_RESULT_SUCCESS = 0x01;
 export const FTMS_RESULT_OP_CODE_NOT_SUPPORTED = 0x02;
@@ -217,6 +265,14 @@ export class CoalescingErgQueue {
   }
 
   enqueueTargetPower(watts: number, execute: () => Promise<void>): Promise<void> {
+    return this.enqueueTargetCommand(`setTargetPower(${watts}W)`, execute, watts);
+  }
+
+  enqueueTargetCommand(
+    label: string,
+    execute: () => Promise<void>,
+    watts?: number
+  ): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       if (this.pendingTarget) {
         // Drop the stale pending target silently so only the latest target is written
@@ -225,7 +281,7 @@ export class CoalescingErgQueue {
       }
       this.pendingTarget = {
         kind: 'targetPower',
-        label: `setTargetPower(${watts}W)`,
+        label,
         watts,
         execute,
         resolve,

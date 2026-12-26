@@ -7,11 +7,12 @@
  * main-thread React re-renders.
  */
 
-import { CadenceSource } from '../devices/types';
+import { CadenceSource, PowerSource } from '../devices/types';
 
 export const TELEMETRY_RING_CAPACITY = 256;
 export const POWER_3S_RING_CAPACITY = 64;
 export const RIDE_HISTORY_CAPACITY = 14400; // 4 hours at 1 Hz
+export const EXTERNAL_POWER_STALE_MS = 4000;
 
 export interface TelemetryRingReadout {
   power: number;
@@ -48,6 +49,9 @@ export class LiveTelemetryBuffer {
   // Latest-value slots read directly by the 3D scene loop, recorder, and 4 Hz HUD sync
   public instantPower = 0;
   public power3sAvg = 0;
+  public trainerPowerWatts = 0;
+  public externalPowerWatts = 0;
+  public powerSource: PowerSource = 'none';
   public heartRate = 68;
   public cadence = 0;
   public cadenceSensorRpm = 0;
@@ -59,6 +63,7 @@ export class LiveTelemetryBuffer {
   public lastTrainerMs = 0;
   public lastHrMs = 0;
   public lastCadenceMs = 0;
+  public lastPowerMeterMs = 0;
 
   // Dirty flag consumed by the ~4 Hz HUD sync loop
   public dirty = false;
@@ -109,12 +114,23 @@ export class LiveTelemetryBuffer {
     speedKmh: number,
     timestampMs: number,
     trainerCadenceSource: CadenceSource,
-    dedicatedCadenceConnected: boolean
+    dedicatedCadenceConnected: boolean,
+    externalPowerConnected = false
   ): void {
-    this.instantPower = instantPower;
-    this.power3sAvg = this.pushRollingPower(instantPower, timestampMs);
+    this.trainerPowerWatts = instantPower;
     this.speedKmh = speedKmh;
     this.lastTrainerMs = timestampMs;
+
+    const externalFresh =
+      externalPowerConnected &&
+      this.lastPowerMeterMs > 0 &&
+      timestampMs - this.lastPowerMeterMs <= EXTERNAL_POWER_STALE_MS;
+
+    if (!externalFresh) {
+      this.instantPower = instantPower;
+      this.power3sAvg = this.pushRollingPower(instantPower, timestampMs);
+      this.powerSource = trainerCadenceSource === 'simulated' ? 'simulated' : 'ble-trainer';
+    }
 
     if (!dedicatedCadenceConnected) {
       this.cadence = Math.round(trainerCadence);
@@ -122,6 +138,17 @@ export class LiveTelemetryBuffer {
       this.cadenceSource = trainerCadenceSource;
     }
 
+    this.appendRingSnapshot(timestampMs);
+    this.dirty = true;
+  }
+
+  public pushExternalPower(instantPower: number, timestampMs: number): void {
+    const rounded = Math.max(0, Math.round(instantPower));
+    this.externalPowerWatts = rounded;
+    this.instantPower = rounded;
+    this.power3sAvg = this.pushRollingPower(rounded, timestampMs);
+    this.powerSource = 'ble-power';
+    this.lastPowerMeterMs = timestampMs;
     this.appendRingSnapshot(timestampMs);
     this.dirty = true;
   }
@@ -152,13 +179,31 @@ export class LiveTelemetryBuffer {
     this.power3sAvg = 0;
   }
 
-  public clearTrainer(dedicatedCadenceConnected: boolean): void {
-    this.resetRollingPower();
-    this.instantPower = 0;
+  public clearTrainer(dedicatedCadenceConnected: boolean, externalPowerConnected = false): void {
+    this.trainerPowerWatts = 0;
     this.speedKmh = 0;
+    if (!externalPowerConnected) {
+      this.resetRollingPower();
+      this.instantPower = 0;
+      this.powerSource = 'none';
+    }
     if (!dedicatedCadenceConnected) {
       this.cadence = 0;
       this.cadenceTimestampMs = 0;
+    }
+    this.dirty = true;
+  }
+
+  public clearExternalPower(trainerConnected: boolean, trainerIsSimulated = false): void {
+    this.externalPowerWatts = 0;
+    this.lastPowerMeterMs = 0;
+    if (trainerConnected) {
+      this.instantPower = this.trainerPowerWatts;
+      this.powerSource = trainerIsSimulated ? 'simulated' : 'ble-trainer';
+    } else {
+      this.resetRollingPower();
+      this.instantPower = 0;
+      this.powerSource = 'none';
     }
     this.dirty = true;
   }
@@ -181,6 +226,10 @@ export class LiveTelemetryBuffer {
     this.resetRollingPower();
     this.instantPower = 0;
     this.power3sAvg = 0;
+    this.trainerPowerWatts = 0;
+    this.externalPowerWatts = 0;
+    this.lastPowerMeterMs = 0;
+    this.powerSource = 'none';
     this.heartRate = 0;
     this.cadence = 0;
     this.cadenceSensorRpm = 0;

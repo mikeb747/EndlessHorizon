@@ -37,6 +37,14 @@ import {
   getNeonCityBuildingLayout,
   getUnifiedSkyThemeParams,
 } from './roadShaderHelpers';
+import {
+  createAtlasQuadrantPlaneGeometry,
+  createNeonSignAtlasTexture,
+  createRooftopAntennaGeometry,
+  createSlantedRoofGeometry,
+  resolveBuildingArchitecture,
+} from './cityArchitecture';
+import { OverheadMonorail } from './OverheadMonorail';
 
 interface SceneryThemesProps {
   runtimeRef: React.MutableRefObject<WorldRuntimeState>;
@@ -62,6 +70,11 @@ const _colCyanRain = new THREE.Color('#5cf0ff');
 const _colPinkRain = new THREE.Color('#e68aff');
 const _colCyanBollard = new THREE.Color('#3cf0ff');
 const _colAmberBollard = new THREE.Color('#ff9852');
+const _colRoofCyan = new THREE.Color('#2ef0ff');
+const _colRoofPink = new THREE.Color('#ff3ec8');
+const _colRoofAmber = new THREE.Color('#ffc458');
+const _colBeaconBright = new THREE.Color('#ff2b5e');
+const _colBeaconDim = new THREE.Color('#4a0b1d');
 
 // Shared precomputed non-linear LOD Z coordinates and linear UV-t values (allocated once)
 const STRIP_SEGMENTS = ROAD_SEGMENTS;
@@ -1547,6 +1560,16 @@ function NeonCityScenery({
   const sidewalkRepeatY = 56;
 
   const bldgMeshRef = useRef<THREE.InstancedMesh>(null);
+  const bldgStepMeshRef = useRef<THREE.InstancedMesh>(null);
+  const bldgSlantMeshRef = useRef<THREE.InstancedMesh>(null);
+  const bldgTrimMeshRef = useRef<THREE.InstancedMesh>(null);
+  const antennaMeshRef = useRef<THREE.InstancedMesh>(null);
+  const beaconMeshRef = useRef<THREE.InstancedMesh>(null);
+  const signBackingMeshRef = useRef<THREE.InstancedMesh>(null);
+  const signPanel0Ref = useRef<THREE.InstancedMesh>(null);
+  const signPanel1Ref = useRef<THREE.InstancedMesh>(null);
+  const signPanel2Ref = useRef<THREE.InstancedMesh>(null);
+  const signPanel3Ref = useRef<THREE.InstancedMesh>(null);
   const farSkylineRef = useRef<THREE.InstancedMesh>(null);
   const trashBodyRef = useRef<THREE.InstancedMesh>(null);
   const trashAccentRef = useRef<THREE.InstancedMesh>(null);
@@ -1558,6 +1581,21 @@ function NeonCityScenery({
     () => createBuildingWindowTexture(gl.capabilities.getMaxAnisotropy()),
     [gl]
   );
+  const signAtlasTex = useMemo(
+    () => createNeonSignAtlasTexture(gl.capabilities.getMaxAnisotropy()),
+    [gl]
+  );
+  const signQuadGeos = useMemo(
+    () => [
+      createAtlasQuadrantPlaneGeometry(0, 0),
+      createAtlasQuadrantPlaneGeometry(1, 0),
+      createAtlasQuadrantPlaneGeometry(0, 1),
+      createAtlasQuadrantPlaneGeometry(1, 1),
+    ],
+    []
+  );
+  const slantedRoofGeo = useMemo(() => createSlantedRoofGeometry(), []);
+  const antennaGeo = useMemo(() => createRooftopAntennaGeometry(), []);
   const sidewalkTextures = useMemo(
     () => createSidewalkTexture(sidewalkRepeatY, gl.capabilities.getMaxAnisotropy()),
     [gl, sidewalkRepeatY]
@@ -1572,16 +1610,22 @@ function NeonCityScenery({
   const trashGeos = useMemo(() => createTrashCanGeometries(), []);
   const bikeGeos = useMemo(() => createParkedBikeGeometries(), []);
 
-  // Buildings pushed back so every front facade sits cleanly behind the full 3.8m sidewalk
+  // Buildings pushed back so every front facade sits cleanly behind the full 3.8m sidewalk,
+  // enriched with deterministic stepped setbacks, slanted crowns, rooftop antennas, and neon signs
   const bldgSeeds = useMemo(() => {
-    return bldgLayout.seeds.map((spec) => ({
-      side: spec.side,
-      slotZ: spec.slotZ,
-      h: spec.h,
-      w: spec.w,
-      d: spec.d,
-      latOffset: computeBuildingCenterOffset(spec.w, NEON_CITY_MIN_BUILDING_FRONT_X, spec.jitter),
-    }));
+    return bldgLayout.seeds.map((spec, idx) => {
+      const arch = resolveBuildingArchitecture(idx, spec);
+      return {
+        side: spec.side,
+        slotZ: spec.slotZ,
+        h: spec.h,
+        w: spec.w,
+        d: spec.d,
+        latOffset: computeBuildingCenterOffset(spec.w, NEON_CITY_MIN_BUILDING_FRONT_X, spec.jitter),
+        arch,
+        tintColor: new THREE.Color(arch.facadeTintHex),
+      };
+    });
   }, [bldgLayout]);
 
   // Low-poly distant horizon metropolis silhouette band fading softly into exponential fog
@@ -1626,6 +1670,10 @@ function NeonCityScenery({
   useEffect(
     () => () => {
       windowTex.dispose();
+      signAtlasTex.dispose();
+      signQuadGeos.forEach((g) => g.dispose());
+      slantedRoofGeo.dispose();
+      antennaGeo.dispose();
       sidewalkTextures.map.dispose();
       sidewalkTextures.emissiveMap.dispose();
       sidewalkGeos.left.dispose();
@@ -1635,7 +1683,17 @@ function NeonCityScenery({
       bikeGeos.frame.dispose();
       bikeGeos.accent.dispose();
     },
-    [windowTex, sidewalkTextures, sidewalkGeos, trashGeos, bikeGeos]
+    [
+      windowTex,
+      signAtlasTex,
+      signQuadGeos,
+      slantedRoofGeo,
+      antennaGeo,
+      sidewalkTextures,
+      sidewalkGeos,
+      trashGeos,
+      bikeGeos,
+    ]
   );
 
   // Populate static distant skyline instances once (zero per-frame matrix updates!)
@@ -1654,6 +1712,27 @@ function NeonCityScenery({
   }, [farSkylineCount, farSkylineSeeds]);
 
   useEffect(() => {
+    const initColorMesh = (
+      mesh: THREE.InstancedMesh | null,
+      count: number,
+      col: THREE.Color
+    ) => {
+      if (!mesh) return;
+      for (let i = 0; i < count; i++) {
+        mesh.setColorAt(i, col);
+      }
+      if (mesh.instanceColor) {
+        mesh.instanceColor.needsUpdate = true;
+      }
+    };
+
+    _color.set('#ffffff');
+    initColorMesh(bldgMeshRef.current, bldgCount, _color);
+    initColorMesh(bldgStepMeshRef.current, bldgCount * 2, _color);
+    initColorMesh(bldgSlantMeshRef.current, bldgCount, _color);
+    initColorMesh(bldgTrimMeshRef.current, bldgCount, _colRoofCyan);
+    initColorMesh(beaconMeshRef.current, bldgCount, _colBeaconBright);
+
     if (trashAccentRef.current) {
       for (let i = 0; i < trashCount; i++) {
         _color.set(trashSeeds[i].isCyan ? '#00e8ff' : '#ff3ca8');
@@ -1672,9 +1751,10 @@ function NeonCityScenery({
         bikeAccentRef.current.instanceColor.needsUpdate = true;
       }
     }
-  }, [trashCount, bikeCount, trashSeeds, bikeSeeds]);
+  }, [bldgCount, trashCount, bikeCount, trashSeeds, bikeSeeds]);
 
-  useFrame(() => {
+  useFrame((state) => {
+    const t = state.clock.elapsedTime;
     const rt = runtimeRef.current;
     const dist = rt.distance;
     const bldgSpan = (bldgCount / 2) * bldgLaneStep;
@@ -1740,15 +1820,37 @@ function NeonCityScenery({
       farSkylineRef.current.instanceMatrix.needsUpdate = true;
     }
 
-    // Frustum-cull & compact boulevard skyscrapers (skips behind-camera & off-screen towers)
+    // Frustum-cull & compact boulevard skyscrapers + stepped rooftops, slanted crowns, antennas & neon signs
     if (bldgMeshRef.current) {
+      const stepMesh = bldgStepMeshRef.current;
+      const slantMesh = bldgSlantMeshRef.current;
+      const trimMesh = bldgTrimMeshRef.current;
+      const antennaMesh = antennaMeshRef.current;
+      const beaconMesh = beaconMeshRef.current;
+      const signBackMesh = signBackingMeshRef.current;
+      const signMeshes = [
+        signPanel0Ref.current,
+        signPanel1Ref.current,
+        signPanel2Ref.current,
+        signPanel3Ref.current,
+      ];
+
       let visBldg = 0;
+      let visStep = 0;
+      let visSlant = 0;
+      let visTrim = 0;
+      let visAntenna = 0;
+      let visBeacon = 0;
+      let visSignBack = 0;
+      const visSignCounts = [0, 0, 0, 0];
+
       for (let i = 0; i < bldgCount; i += sceneryStride) {
         const s = bldgSeeds[i];
+        const arch = s.arch;
         const raw = (s.slotZ - dist) % bldgSpan;
         const wrapped = raw < 0 ? raw + bldgSpan : raw;
         const z = nearWrapZ - wrapped;
-        const halfExtent = Math.max(s.w, s.d) * 0.72 + 1.0;
+        const halfExtent = Math.max(s.w, s.d) * 0.72 + 1.5;
         if (z - halfExtent - s.latOffset > rt.cameraZ) {
           rt.culledInstances += 1;
           continue;
@@ -1785,25 +1887,218 @@ function NeonCityScenery({
           );
           groundY = _sample.y;
         }
-        const cy = groundY + s.h * 0.5 - 1.6;
+        const baseY = groundY - 1.6;
+        const totalRoofTop = arch.roofTopY + arch.antennaHeight + 4;
+        const cy = baseY + totalRoofTop * 0.5;
         if (
           useFrustum &&
-          !isAabbInFrustum(planes, cx, cy, cz, halfExtent, s.h * 0.5 + 0.8, halfExtent)
+          !isAabbInFrustum(planes, cx, cy, cz, halfExtent + 2.5, totalRoofTop * 0.5 + 1.0, halfExtent + 2.5)
         ) {
           rt.culledInstances += 1;
           continue;
         }
 
-        _dummy.position.set(cx, cy, cz);
+        const cosYaw = Math.cos(pose.yaw);
+        const sinYaw = Math.sin(pose.yaw);
+
+        // 1) Base skyscraper body
+        _dummy.position.set(cx, baseY + s.h * 0.5, cz);
         _dummy.rotation.set(0, pose.yaw, 0);
         _dummy.scale.set(s.w, s.h, s.d);
         _dummy.updateMatrix();
         bldgMeshRef.current.setMatrixAt(visBldg, _dummy.matrix);
+        bldgMeshRef.current.setColorAt(visBldg, s.tintColor);
         visBldg += 1;
+
+        // 2) Stepped rooftop setback tiers (1 or 2 cascading tiers)
+        if (stepMesh && arch.step1) {
+          const t1 = arch.step1;
+          const t1x = cx + t1.offsetX * cosYaw + t1.offsetZ * sinYaw;
+          const t1z = cz - t1.offsetX * sinYaw + t1.offsetZ * cosYaw;
+          _dummy.position.set(t1x, baseY + s.h + t1.h * 0.5 - 0.05, t1z);
+          _dummy.rotation.set(0, pose.yaw, 0);
+          _dummy.scale.set(t1.w, t1.h, t1.d);
+          _dummy.updateMatrix();
+          stepMesh.setMatrixAt(visStep, _dummy.matrix);
+          stepMesh.setColorAt(visStep, s.tintColor);
+          visStep += 1;
+
+          if (arch.step2) {
+            const t2 = arch.step2;
+            const t2x = cx + t2.offsetX * cosYaw + t2.offsetZ * sinYaw;
+            const t2z = cz - t2.offsetX * sinYaw + t2.offsetZ * cosYaw;
+            _dummy.position.set(t2x, baseY + s.h + t1.h + t2.h * 0.5 - 0.1, t2z);
+            _dummy.rotation.set(0, pose.yaw, 0);
+            _dummy.scale.set(t2.w, t2.h, t2.d);
+            _dummy.updateMatrix();
+            stepMesh.setMatrixAt(visStep, _dummy.matrix);
+            stepMesh.setColorAt(visStep, s.tintColor);
+            visStep += 1;
+          }
+        }
+
+        // 3) Slanted architectural crown wedge
+        if (slantMesh && arch.slant) {
+          const sl = arch.slant;
+          _dummy.position.set(cx, baseY + s.h - 0.05, cz);
+          _dummy.rotation.set(0, pose.yaw + (sl.flipX < 0 ? Math.PI : 0), 0);
+          _dummy.scale.set(sl.w, sl.h, sl.d);
+          _dummy.updateMatrix();
+          slantMesh.setMatrixAt(visSlant, _dummy.matrix);
+          slantMesh.setColorAt(visSlant, s.tintColor);
+          visSlant += 1;
+        }
+
+        // 4) Neon roofline accent strip framing the building's main ledge
+        if (trimMesh && arch.hasRoofTrim) {
+          const trimW = arch.step1 ? arch.step1.w + 0.16 : s.w + 0.14;
+          const trimD = arch.step1 ? arch.step1.d + 0.16 : s.d + 0.14;
+          const trimY = arch.step1 ? baseY + s.h + arch.step1.h - 0.12 : baseY + s.h - 0.12;
+          const tx = arch.step1
+            ? cx + arch.step1.offsetX * cosYaw + arch.step1.offsetZ * sinYaw
+            : cx;
+          const tz = arch.step1
+            ? cz - arch.step1.offsetX * sinYaw + arch.step1.offsetZ * cosYaw
+            : cz;
+          _dummy.position.set(tx, trimY, tz);
+          _dummy.rotation.set(0, pose.yaw, 0);
+          _dummy.scale.set(trimW, 0.22, trimD);
+          _dummy.updateMatrix();
+          trimMesh.setMatrixAt(visTrim, _dummy.matrix);
+          const trimCol =
+            arch.roofTrimColorIndex === 0
+              ? _colRoofCyan
+              : arch.roofTrimColorIndex === 1
+                ? _colRoofPink
+                : _colRoofAmber;
+          trimMesh.setColorAt(visTrim, trimCol);
+          visTrim += 1;
+        }
+
+        // 5) Composite rooftop antenna mast & pulsing aviation warning beacon
+        if (antennaMesh && arch.hasAntenna) {
+          const antBaseY = baseY + arch.roofTopY - 0.08;
+          const antOffX = arch.step2 ? arch.step2.offsetX : arch.step1 ? arch.step1.offsetX : 0;
+          const antOffZ = arch.step2 ? arch.step2.offsetZ : arch.step1 ? arch.step1.offsetZ : 0;
+          const ax = cx + antOffX * cosYaw + antOffZ * sinYaw;
+          const az = cz - antOffX * sinYaw + antOffZ * cosYaw;
+          _dummy.position.set(ax, antBaseY, az);
+          _dummy.rotation.set(0, pose.yaw + (i % 4) * 0.7, 0);
+          _dummy.scale.set(1.15, arch.antennaHeight, 1.15);
+          _dummy.updateMatrix();
+          antennaMesh.setMatrixAt(visAntenna, _dummy.matrix);
+          visAntenna += 1;
+
+          if (beaconMesh && arch.hasBeacon) {
+            const blink = Math.sin(t * 2.8 + arch.beaconPhase) > -0.15;
+            const bScale = blink ? 0.34 : 0.18;
+            _dummy.position.set(ax, antBaseY + arch.antennaHeight + 0.08, az);
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.set(bScale, bScale, bScale);
+            _dummy.updateMatrix();
+            beaconMesh.setMatrixAt(visBeacon, _dummy.matrix);
+            beaconMesh.setColorAt(visBeacon, blink ? _colBeaconBright : _colBeaconDim);
+            visBeacon += 1;
+          }
+        }
+
+        // 6) Large glowing Neon Signs (vertical blade signs & rooftop billboards)
+        if (arch.sign) {
+          const sg = arch.sign;
+          const targetPanelMesh = signMeshes[sg.variant];
+          let localX = 0;
+          let localZ = 0;
+          if (sg.placement === 'blade') {
+            // Project cleanly from the street-facing wall toward the boulevard
+            localX = -s.side * (s.w * 0.5 + sg.width * 0.5 + 0.32);
+            localZ = s.d * 0.16;
+          } else {
+            // Rooftop billboard facing oncoming cyclists
+            localX = -s.side * (s.w * 0.12);
+            localZ = s.d * 0.28;
+          }
+
+          const sx = cx + localX * cosYaw + localZ * sinYaw;
+          const sz = cz - localX * sinYaw + localZ * cosYaw;
+          const sy = baseY + sg.mountY;
+
+          if (targetPanelMesh) {
+            const slotIdx = visSignCounts[sg.variant];
+            _dummy.position.set(sx, sy, sz);
+            _dummy.rotation.set(0, pose.yaw, 0);
+            _dummy.scale.set(sg.width, sg.height, 1);
+            _dummy.updateMatrix();
+            targetPanelMesh.setMatrixAt(slotIdx, _dummy.matrix);
+            visSignCounts[sg.variant] = slotIdx + 1;
+          }
+
+          if (signBackMesh) {
+            // Slim dark architectural frame/housing behind the neon sign face
+            const backOffset = -0.14;
+            _dummy.position.set(sx + backOffset * sinYaw, sy, sz + backOffset * cosYaw);
+            _dummy.rotation.set(0, pose.yaw, 0);
+            _dummy.scale.set(sg.width + 0.2, sg.height + 0.2, 0.2);
+            _dummy.updateMatrix();
+            signBackMesh.setMatrixAt(visSignBack, _dummy.matrix);
+            visSignBack += 1;
+          }
+        }
       }
-      rt.drawnInstances += visBldg;
+
+      rt.drawnInstances +=
+        visBldg +
+        visStep +
+        visSlant +
+        visTrim +
+        visAntenna +
+        visBeacon +
+        visSignBack +
+        visSignCounts[0] +
+        visSignCounts[1] +
+        visSignCounts[2] +
+        visSignCounts[3];
+
       bldgMeshRef.current.count = visBldg;
       bldgMeshRef.current.instanceMatrix.needsUpdate = true;
+      if (bldgMeshRef.current.instanceColor) {
+        bldgMeshRef.current.instanceColor.needsUpdate = true;
+      }
+
+      if (stepMesh) {
+        stepMesh.count = visStep;
+        stepMesh.instanceMatrix.needsUpdate = true;
+        if (stepMesh.instanceColor) stepMesh.instanceColor.needsUpdate = true;
+      }
+      if (slantMesh) {
+        slantMesh.count = visSlant;
+        slantMesh.instanceMatrix.needsUpdate = true;
+        if (slantMesh.instanceColor) slantMesh.instanceColor.needsUpdate = true;
+      }
+      if (trimMesh) {
+        trimMesh.count = visTrim;
+        trimMesh.instanceMatrix.needsUpdate = true;
+        if (trimMesh.instanceColor) trimMesh.instanceColor.needsUpdate = true;
+      }
+      if (antennaMesh) {
+        antennaMesh.count = visAntenna;
+        antennaMesh.instanceMatrix.needsUpdate = true;
+      }
+      if (beaconMesh) {
+        beaconMesh.count = visBeacon;
+        beaconMesh.instanceMatrix.needsUpdate = true;
+        if (beaconMesh.instanceColor) beaconMesh.instanceColor.needsUpdate = true;
+      }
+      if (signBackMesh) {
+        signBackMesh.count = visSignBack;
+        signBackMesh.instanceMatrix.needsUpdate = true;
+      }
+      for (let v = 0; v < 4; v++) {
+        const sm = signMeshes[v];
+        if (sm) {
+          sm.count = visSignCounts[v];
+          sm.instanceMatrix.needsUpdate = true;
+        }
+      }
     }
 
     if (trashBodyRef.current && trashAccentRef.current) {
@@ -1944,7 +2239,7 @@ function NeonCityScenery({
         />
       </mesh>
 
-      {/* Instanced Boulevard Skyscrapers set cleanly behind the 3.8m sidewalks */}
+      {/* Instanced Matte Boulevard Skyscrapers set cleanly behind the 3.8m sidewalks */}
       <instancedMesh ref={bldgMeshRef} args={[undefined, undefined, bldgCount]} frustumCulled={false}>
         <boxGeometry args={[1, 1, 1]} />
         <meshStandardMaterial
@@ -1953,10 +2248,105 @@ function NeonCityScenery({
           emissiveMap={windowTex}
           emissive={isMorningCity ? '#fff4d6' : '#ffffff'}
           emissiveIntensity={buildingEmissiveIntensity}
-          roughness={0.52}
+          roughness={1}
+          metalness={0}
+        />
+      </instancedMesh>
+
+      {/* Stepped Rooftop Setback Tiers (1-2 cascading matte architectural upper tiers) */}
+      <instancedMesh
+        ref={bldgStepMeshRef}
+        args={[undefined, undefined, bldgCount * 2]}
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial
+          map={windowTex}
+          color={buildingColor}
+          emissiveMap={windowTex}
+          emissive={isMorningCity ? '#fff4d6' : '#ffffff'}
+          emissiveIntensity={buildingEmissiveIntensity * 0.92}
+          roughness={1}
+          metalness={0}
+        />
+      </instancedMesh>
+
+      {/* Slanted Architectural Rooftop Crowns (matte wedge silhouettes) */}
+      <instancedMesh
+        ref={bldgSlantMeshRef}
+        args={[slantedRoofGeo, undefined, bldgCount]}
+        frustumCulled={false}
+      >
+        <meshStandardMaterial
+          color={buildingColor}
+          roughness={1}
+          metalness={0}
+        />
+      </instancedMesh>
+
+      {/* Glowing Neon Roofline Accent Strips */}
+      <instancedMesh
+        ref={bldgTrimMeshRef}
+        args={[undefined, undefined, bldgCount]}
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshBasicMaterial color="#ffffff" toneMapped={false} />
+      </instancedMesh>
+
+      {/* Composite Procedural Rooftop Radio Masts & Antennas */}
+      <instancedMesh
+        ref={antennaMeshRef}
+        args={[antennaGeo, undefined, bldgCount]}
+        frustumCulled={false}
+      >
+        <meshStandardMaterial
+          color={isMorningCity ? '#5a566b' : '#2d3756'}
+          roughness={0.58}
           metalness={0.42}
         />
       </instancedMesh>
+
+      {/* Blinking Rooftop Aviation Warning Beacons */}
+      <instancedMesh
+        ref={beaconMeshRef}
+        args={[undefined, undefined, bldgCount]}
+        frustumCulled={false}
+      >
+        <sphereGeometry args={[1, 6, 6]} />
+        <meshBasicMaterial color="#ffffff" toneMapped={false} />
+      </instancedMesh>
+
+      {/* Large Neon Sign Steel Housings + 4 Atlas-Mapped Illuminated Sign Pools */}
+      <instancedMesh
+        ref={signBackingMeshRef}
+        args={[undefined, undefined, bldgCount]}
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#120f24" roughness={0.85} metalness={0.15} />
+      </instancedMesh>
+      {[signPanel0Ref, signPanel1Ref, signPanel2Ref, signPanel3Ref].map((panelRef, idx) => (
+        <instancedMesh
+          key={idx}
+          ref={panelRef}
+          args={[signQuadGeos[idx], undefined, bldgCount]}
+          frustumCulled={false}
+        >
+          <meshBasicMaterial
+            map={signAtlasTex}
+            side={THREE.DoubleSide}
+            toneMapped={false}
+          />
+        </instancedMesh>
+      ))}
+
+      {/* Elevated Boulevard Monorail Guideway, Animated 4-Car Train & Cross-Avenue Skybridges */}
+      <OverheadMonorail
+        runtimeRef={runtimeRef}
+        variant={variant}
+        neonEmissionScale={neonEmissionScale}
+      />
 
       {/* Low-poly Distant Horizon Skyline Ring (classic Neon City only; omitted on 360° skybox worlds) */}
       {!has360Skybox && (

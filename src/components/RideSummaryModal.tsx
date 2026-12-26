@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Award,
   Check,
@@ -10,7 +10,9 @@ import {
   Mountain,
   RotateCcw,
   Route,
+  Zap,
 } from 'lucide-react';
+import { calculateRampTestFtp, isFtpRampTestWorkout } from '../core/ftpRampTest';
 import { formatClock } from '../core/zones';
 import { downloadRideFitFile } from '../recording/rideStorage';
 import { rideHistoryBuffer } from '../recording/telemetryBuffer';
@@ -29,6 +31,8 @@ function formatStartTime(ms: number | null): string {
 
 export function RideSummaryModal() {
   const activeWorkout = useAppStore((s) => s.activeWorkout);
+  const ftp = useAppStore((s) => s.ftp);
+  const setFtp = useAppStore((s) => s.setFtp);
   const elapsedSec = useAppStore((s) => s.elapsedSec);
   const liveTss = useAppStore((s) => s.liveTss);
   const calories = useAppStore((s) => s.calories);
@@ -39,6 +43,14 @@ export function RideSummaryModal() {
   const setActiveModal = useAppStore((s) => s.setActiveModal);
 
   const [savedFileName, setSavedFileName] = useState<string | null>(null);
+  const [appliedFtp, setAppliedFtp] = useState<number | null>(null);
+
+  const isRampTest = isFtpRampTestWorkout(lastCompletedRide?.workoutId ?? activeWorkout.id);
+  const rampResult = useMemo(() => {
+    if (!isRampTest) return null;
+    const baseFtp = lastCompletedRide?.ftp ?? ftp;
+    return calculateRampTestFtp(lastCompletedRide?.records ?? [], baseFtp);
+  }, [isRampTest, lastCompletedRide, ftp]);
 
   const durationSec = lastCompletedRide?.totalTimerSec ?? Math.round(elapsedSec);
   const distanceKm = ((lastCompletedRide?.totalDistanceM ?? 0) / 1000).toFixed(2);
@@ -106,6 +118,89 @@ export function RideSummaryModal() {
 
         {/* Scrollable body */}
         <div className="px-6 py-4 space-y-4 overflow-y-auto synth-scroll">
+          {/* Dedicated FTP Ramp Test Auto-FTP Result */}
+          {rampResult && (
+            <div
+              className="rounded-xl border-2 border-amber-400/70 bg-gradient-to-r from-amber-950/50 via-[#150d2e] to-pink-950/45 p-4 space-y-3"
+              data-testid="ramp-test-result-card"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-amber-400/20 border border-amber-400/60 flex items-center justify-center shrink-0">
+                    <Zap className="w-5 h-5 text-amber-300" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-display font-bold uppercase tracking-[0.14em] text-amber-300">
+                      FTP Ramp Test Result · 75% Best 1-Min
+                    </div>
+                    {rampResult.validTest ? (
+                      <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 mt-0.5">
+                        <span
+                          className="font-display text-2xl font-extrabold tabular-nums text-white"
+                          data-testid="ramp-estimated-ftp"
+                        >
+                          {rampResult.estimatedFtp} W
+                        </span>
+                        <span
+                          className={`text-xs font-bold tabular-nums ${
+                            rampResult.deltaWatts > 0
+                              ? 'text-emerald-300'
+                              : rampResult.deltaWatts < 0
+                                ? 'text-pink-300'
+                                : 'text-slate-300'
+                          }`}
+                        >
+                          {rampResult.deltaWatts > 0
+                            ? `+${rampResult.deltaWatts} W`
+                            : rampResult.deltaWatts < 0
+                              ? `${rampResult.deltaWatts} W`
+                              : 'No change'}{' '}
+                          vs {rampResult.currentFtp} W
+                        </span>
+                        <span className="text-xs text-slate-300 tabular-nums">
+                          · Best 1m: <strong className="text-cyan-200">{rampResult.best1MinPower} W</strong>
+                        </span>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-300 mt-0.5">
+                        Ride at least 60 seconds during the Ramp Test to calculate a valid 1-minute peak power.
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {rampResult.validTest && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFtp(rampResult.estimatedFtp);
+                      setAppliedFtp(rampResult.estimatedFtp);
+                    }}
+                    disabled={appliedFtp === rampResult.estimatedFtp}
+                    data-testid="btn-apply-ramp-ftp"
+                    className={`min-h-[44px] px-4 rounded-lg font-display text-xs font-extrabold uppercase tracking-wider flex items-center gap-1.5 transition-all shrink-0 ${
+                      appliedFtp === rampResult.estimatedFtp
+                        ? 'bg-emerald-500/25 border border-emerald-400 text-emerald-200 cursor-default'
+                        : 'bg-gradient-to-r from-amber-400 to-pink-500 text-slate-950 hover:brightness-110 shadow-[0_0_18px_rgba(251,191,36,0.35)]'
+                    }`}
+                  >
+                    {appliedFtp === rampResult.estimatedFtp ? (
+                      <>
+                        <Check className="w-4 h-4" />
+                        FTP Set to {appliedFtp} W
+                      </>
+                    ) : (
+                      <>
+                        <Zap className="w-4 h-4" />
+                        Apply {rampResult.estimatedFtp} W FTP
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Primary Metric Grid */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <div className="rounded-lg bg-[#0a0820] border border-cyan-500/35 p-3">

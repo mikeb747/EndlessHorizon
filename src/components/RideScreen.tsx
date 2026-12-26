@@ -172,17 +172,21 @@ export function RideScreen() {
         case 'ArrowUp':
           e.preventDefault();
           if (state.rideMode === 'freeride') {
-            state.adjustFreeRideWatts(5);
+            state.adjustFreeRideWatts(e.shiftKey ? 20 : 5);
+          } else if (state.trainerControlMode === 'resistance') {
+            state.adjustResistanceLevel(e.shiftKey ? 10 : 5);
           } else {
-            state.adjustIntensity(1);
+            state.adjustIntensity(e.shiftKey ? 5 : 1);
           }
           break;
         case 'ArrowDown':
           e.preventDefault();
           if (state.rideMode === 'freeride') {
-            state.adjustFreeRideWatts(-5);
+            state.adjustFreeRideWatts(e.shiftKey ? -20 : -5);
+          } else if (state.trainerControlMode === 'resistance') {
+            state.adjustResistanceLevel(e.shiftKey ? -10 : -5);
           } else {
-            state.adjustIntensity(-1);
+            state.adjustIntensity(e.shiftKey ? -5 : -1);
           }
           break;
         case 'ArrowRight':
@@ -192,6 +196,40 @@ export function RideScreen() {
         case 'ArrowLeft':
           e.preventDefault();
           if (state.rideMode !== 'freeride') state.previousStep();
+          break;
+        case 'e':
+        case 'E':
+          e.preventDefault();
+          if (state.rideMode === 'freeride') {
+            state.toggleFreeRideGradeSim();
+          } else {
+            state.toggleTrainerControlMode();
+          }
+          break;
+        case 'b':
+        case 'B':
+          e.preventDefault();
+          state.setIntervalBeepsEnabled(!state.intervalBeepsEnabled);
+          break;
+        case 'x':
+        case 'X':
+          e.preventDefault();
+          if (state.rideMode === 'workout') {
+            const kind = state.activeSnapshot?.step.kind;
+            state.extendCurrentStep(kind === 'warmup' || kind === 'cooldown' ? 300 : 60);
+          }
+          break;
+        case '1':
+        case '2':
+        case '3':
+        case '4':
+        case '5':
+        case '6':
+        case '7':
+          if (!e.ctrlKey && !e.metaKey && !e.altKey && state.rideMode === 'freeride') {
+            e.preventDefault();
+            state.setFreeRideZone(Number(e.key) as 1 | 2 | 3 | 4 | 5 | 6 | 7);
+          }
           break;
         case 'g':
         case 'G':
@@ -240,7 +278,7 @@ export function RideScreen() {
 
   return (
     <main
-      className="ride-grid relative h-screen w-screen overflow-hidden bg-[#060412] p-2 sm:p-2.5 flex flex-col gap-2"
+      className="ride-grid relative h-screen w-screen overflow-hidden bg-[#060412] p-1 sm:p-[5px] flex flex-col gap-1"
       data-testid="ride-screen"
       data-run-state={runState}
       data-ride-mode={rideMode}
@@ -251,7 +289,7 @@ export function RideScreen() {
       <button
         type="button"
         onClick={handleToggleFullscreen}
-        className="absolute top-0 right-0 z-30 w-9 h-9 rounded-bl-lg border-l border-b border-cyan-400/60 bg-[#0b0a22]/92 text-cyan-200 hover:bg-cyan-500/25 hover:text-white flex items-center justify-center transition-colors shadow-[0_0_12px_rgba(0,240,255,0.18)]"
+        className="absolute top-0 right-0 z-30 w-9 h-9 rounded-bl-lg border-l border-b border-cyan-400/75 bg-[#0b0a22] text-cyan-200 hover:bg-[#132941] hover:border-cyan-300 hover:text-white flex items-center justify-center transition-colors shadow-[0_0_12px_rgba(0,240,255,0.18)]"
         aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
         title="Toggle Fullscreen (F)"
         data-testid="btn-fullscreen"
@@ -264,7 +302,7 @@ export function RideScreen() {
             while TopHud, 3D World, HistoryGraph, and ControlsBar share the right column width.
           - Free Ride mode (md+): LeftPanel spans rows 1–3, and ControlsBar spans completely across the bottom.
           - Mobile (<md): TopHud, HistoryGraph, and ControlsBar span full width. */}
-      <div className="flex-1 min-h-0 grid grid-cols-[56px_minmax(0,1fr)] md:grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto_auto] gap-2 overflow-hidden">
+      <div className="flex-1 min-h-0 grid grid-cols-[56px_minmax(0,1fr)] md:grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto_auto] gap-1 overflow-hidden">
         {/* Top Telemetry HUD */}
         <div className="col-span-2 md:col-span-1 md:col-start-2 row-start-1 min-w-0">
           <TopHud />

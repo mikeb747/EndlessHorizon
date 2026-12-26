@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { Bluetooth, Gauge, Heart, Radio, RefreshCw, Signal, Trash2, X, Zap } from 'lucide-react';
-import { CadenceSource, DeviceConnectionStatus } from '../devices/types';
+import { CadenceSource, DeviceConnectionStatus, PowerSource } from '../devices/types';
 import { useAppStore } from '../store/useAppStore';
 import { getBrowserCompatibility } from '../utils/browserCheck';
 
@@ -32,19 +32,32 @@ const CADENCE_SOURCE_LABELS: Record<CadenceSource, string> = {
   none: 'No Cadence Source',
 };
 
+const POWER_SOURCE_LABELS: Record<PowerSource, string> = {
+  'ble-power': 'External BLE Power Meter',
+  'ble-trainer': 'Bluetooth Trainer (FTMS)',
+  simulated: 'Simulated Trainer',
+  none: 'No Power Source',
+};
+
 export function DevicesModal() {
   const setActiveModal = useAppStore((s) => s.setActiveModal);
   const simulationEnabled = useAppStore((s) => s.simulationEnabled);
   const setSimulationEnabled = useAppStore((s) => s.setSimulationEnabled);
   const cadenceMatchingEnabled = useAppStore((s) => s.cadenceMatchingEnabled);
   const setCadenceMatchingEnabled = useAppStore((s) => s.setCadenceMatchingEnabled);
+  const powerMatchEnabled = useAppStore((s) => s.powerMatchEnabled);
+  const setPowerMatchEnabled = useAppStore((s) => s.setPowerMatchEnabled);
+  const powerMatchOffsetWatts = useAppStore((s) => s.powerMatchOffsetWatts);
   const trainerStatus = useAppStore((s) => s.trainerStatus);
   const hrStatus = useAppStore((s) => s.hrStatus);
   const cadenceStatus = useAppStore((s) => s.cadenceStatus);
+  const powerMeterStatus = useAppStore((s) => s.powerMeterStatus);
   const savedDevices = useAppStore((s) => s.savedDevices);
   const silentReconnectAvailable = useAppStore((s) => s.silentReconnectAvailable);
   const reconnectingLastDevices = useAppStore((s) => s.reconnectingLastDevices);
   const cadenceSource = useAppStore((s) => s.cadenceSource);
+  const powerSource = useAppStore((s) => s.powerSource);
+  const externalPowerWatts = useAppStore((s) => s.externalPowerWatts);
   const instantPower = useAppStore((s) => s.instantPower);
   const cadence = useAppStore((s) => s.cadence);
   const speedKmh = useAppStore((s) => s.speedKmh);
@@ -57,6 +70,8 @@ export function DevicesModal() {
   const disconnectHeartRate = useAppStore((s) => s.disconnectHeartRate);
   const connectBleCadence = useAppStore((s) => s.connectBleCadence);
   const disconnectCadence = useAppStore((s) => s.disconnectCadence);
+  const connectBlePowerMeter = useAppStore((s) => s.connectBlePowerMeter);
+  const disconnectPowerMeter = useAppStore((s) => s.disconnectPowerMeter);
   const reconnectLastDevices = useAppStore((s) => s.reconnectLastDevices);
   const forgetSavedDevice = useAppStore((s) => s.forgetSavedDevice);
 
@@ -342,6 +357,106 @@ export function DevicesModal() {
                 <div className="font-display text-lg font-bold tabular-nums text-pink-300">
                   {speedKmh.toFixed(1)} km/h
                 </div>
+              </div>
+            </div>
+          </div>
+
+          {/* External Power Meter & PowerMatch Card */}
+          <div
+            className="rounded-lg p-4 bg-[#0a0820] border border-amber-400/45 space-y-3"
+            data-testid="power-meter-card"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-bold tracking-[0.14em] text-amber-300 uppercase flex items-center gap-1.5">
+                  <Zap className="w-4 h-4" />
+                  External Power Meter · BLE 0x1818 (PowerMatch)
+                </div>
+                <div className="font-display text-base font-bold text-white mt-0.5">
+                  {powerMeterStatus.deviceName ?? 'Crank / Pedal Power Meter'}
+                </div>
+                <div className="text-xs text-slate-300 mt-0.5 flex flex-wrap items-center gap-2">
+                  <span>
+                    Status:{' '}
+                    <strong className={statusBadgeClass(powerMeterStatus.status)}>
+                      {powerMeterStatus.status.toUpperCase()}
+                    </strong>
+                  </span>
+                  <span>·</span>
+                  <span className="text-cyan-300">
+                    Active Power: {POWER_SOURCE_LABELS[powerSource]}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <SignalBars strength={powerMeterStatus.signalStrength} />
+                {powerMeterStatus.status === 'connected' ? (
+                  <button
+                    type="button"
+                    onClick={() => void disconnectPowerMeter()}
+                    className="min-h-[48px] px-4 rounded-md bg-rose-500/15 border border-rose-400/60 text-rose-200 text-xs font-bold uppercase tracking-wider hover:bg-rose-500/25"
+                  >
+                    Disconnect
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void connectBlePowerMeter()}
+                    disabled={!compat.hasWebBluetoothApi}
+                    className="min-h-[48px] px-4 rounded-md bg-amber-500/25 border border-amber-400 text-amber-100 text-xs font-bold uppercase tracking-wider hover:bg-amber-500/35 disabled:opacity-45 disabled:cursor-not-allowed"
+                    data-testid="btn-pair-ble-power"
+                  >
+                    Pair BLE Power
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {powerMeterStatus.errorMessage && (
+              <div className="rounded border border-amber-400/60 bg-amber-950/50 px-3 py-2 text-xs text-amber-200">
+                {powerMeterStatus.errorMessage}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-amber-400/20">
+              <div className="rounded bg-[#070516] px-3 py-2 flex items-center justify-between">
+                <span className="text-xs text-slate-400 uppercase font-semibold">
+                  External Watts
+                </span>
+                <span className="font-display text-xl font-bold tabular-nums text-amber-300">
+                  {powerMeterStatus.status === 'connected' ? `${externalPowerWatts} W` : '-- W'}
+                </span>
+              </div>
+              <div className="rounded bg-[#070516] px-3 py-2 flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs text-white font-semibold">
+                    PowerMatch ERG Sync
+                    {powerMatchEnabled && powerMeterStatus.status === 'connected' ? (
+                      <span className="ml-1.5 text-cyan-300 tabular-nums">
+                        ({powerMatchOffsetWatts >= 0 ? '+' : ''}
+                        {powerMatchOffsetWatts}W)
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    Matches trainer ERG to pedal/crank power
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={powerMatchEnabled}
+                  onClick={() => setPowerMatchEnabled(!powerMatchEnabled)}
+                  className={`min-h-[40px] min-w-[68px] px-3 rounded-md font-display text-xs font-bold border ${
+                    powerMatchEnabled
+                      ? 'bg-amber-500/25 border-amber-400 text-amber-100'
+                      : 'bg-[#09071a] border-slate-600 text-slate-400'
+                  }`}
+                  data-testid="devices-toggle-powermatch"
+                >
+                  {powerMatchEnabled ? 'ON' : 'OFF'}
+                </button>
               </div>
             </div>
           </div>

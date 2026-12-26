@@ -2,7 +2,7 @@ import { SavedDeviceRecord, TrainerDevice } from './types';
 
 export const SAVED_DEVICES_STORAGE_KEY = 'neonvelo_saved_devices_v1';
 
-export type SavedDeviceRole = 'trainer' | 'hr' | 'cadence';
+export type SavedDeviceRole = 'trainer' | 'hr' | 'cadence' | 'power';
 
 export interface StorageLike {
   getItem(key: string): string | null;

@@ -12,6 +12,56 @@ import {
 } from './musicEngineLogic';
 import { synthwaveAudioPlayer } from './synthwaveAudio';
 
+let beepAudioCtx: AudioContext | null = null;
+
+function ensureBeepAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!beepAudioCtx) {
+    try {
+      beepAudioCtx = new AudioCtx();
+    } catch {
+      return null;
+    }
+  }
+  if (beepAudioCtx.state === 'suspended') {
+    void beepAudioCtx.resume().catch(() => {});
+  }
+  return beepAudioCtx;
+}
+
+/**
+ * Lightweight standalone Web Audio countdown chime (3-2-1-GO) that fires even when
+ * synthwave music is muted or disabled so riders can listen to external music/podcasts.
+ */
+function playIntervalCountdownBeep(isGoTone: boolean): void {
+  if (typeof document !== 'undefined' && document.hidden) return;
+  const ctx = ensureBeepAudioContext();
+  if (!ctx || ctx.state !== 'running') return;
+  try {
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = isGoTone ? 'triangle' : 'sine';
+    osc.frequency.setValueAtTime(isGoTone ? 1318.5 : 880, now);
+
+    const dur = isGoTone ? 0.16 : 0.095;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(isGoTone ? 0.22 : 0.16, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
+  } catch {
+    // Ignore audio context edge errors
+  }
+}
+
 /**
  * Headless audio bridge mounted once in App.tsx.
  * Coordinates seamless crossfading between:
@@ -21,17 +71,21 @@ import { synthwaveAudioPlayer } from './synthwaveAudio';
  *    - 5-second interval anticipation riser & snare build + downbeat impact hit
  *    - Pause fade to Z1 pad layer & end-of-ride fade out
  *    - Settings Z1–Z5 audition panel & M mute shortcut
+ * 3) Standalone 3-2-1-GO interval countdown beeps (independent of synthwave mute)
+ * 4) Media Session API handlers for Bluetooth handlebar clickers
  */
 export function SynthwaveAudioBridge() {
   const screen = useAppStore((s) => s.screen);
   const runState = useAppStore((s) => s.runState);
   const rideMode = useAppStore((s) => s.rideMode);
+  const activeWorkoutName = useAppStore((s) => s.activeWorkout.name);
   const sceneryTheme = useAppStore((s) => s.sceneryTheme);
   const quality = useAppStore((s) => s.quality);
   const zone = useAppStore((s) => getActiveZone(s).zone);
   const intervalPulseCount = useAppStore((s) => s.intervalPulseCount);
   const countdownSec = useAppStore((s) => s.activeSnapshot?.countdownSec ?? null);
   const nextStepPowerLow = useAppStore((s) => s.activeSnapshot?.nextStep?.powerLow ?? null);
+  const intervalBeepsEnabled = useAppStore((s) => s.intervalBeepsEnabled);
 
   const audioEnabled = useAppStore((s) => s.audioEnabled);
   const audioMuted = useAppStore((s) => s.audioMuted);
@@ -43,6 +97,7 @@ export function SynthwaveAudioBridge() {
 
   const hysteresisRef = useRef<ZoneHysteresisState>(createZoneHysteresisState(1));
   const lastPulseRef = useRef<number>(intervalPulseCount);
+  const lastBeepCountdownRef = useRef<number | null>(null);
   const anticipationWasActiveRef = useRef<boolean>(false);
   const isTouchRef = useRef<boolean>(false);
 
@@ -82,6 +137,7 @@ export function SynthwaveAudioBridge() {
   useEffect(() => {
     const unlock = () => {
       if (typeof document !== 'undefined' && document.hidden) return;
+      ensureBeepAudioContext();
       synthwaveAudioPlayer.unlockFromGesture();
       const s = useAppStore.getState();
       if (!s.audioEnabled) return;
@@ -99,6 +155,68 @@ export function SynthwaveAudioBridge() {
       window.removeEventListener('keydown', unlock);
     };
   }, []);
+
+  // Register Media Session API handlers for Bluetooth handlebar media clickers
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    if (!ms) return;
+
+    const trySetHandler = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+      try {
+        ms.setActionHandler(action, handler);
+      } catch {
+        // Unsupported action in this browser
+      }
+    };
+
+    if (screen === 'ride') {
+      if (typeof MediaMetadata !== 'undefined') {
+        try {
+          ms.metadata = new MediaMetadata({
+            title: rideMode === 'freeride' ? 'Free Ride' : activeWorkoutName,
+            artist: 'Endless Cycling',
+            album: 'Indoor ERG Trainer',
+          });
+        } catch {
+          // Ignore metadata failure
+        }
+      }
+      ms.playbackState =
+        runState === 'running' ? 'playing' : runState === 'paused' ? 'paused' : 'none';
+
+      trySetHandler('play', () => {
+        const s = useAppStore.getState();
+        if (s.runState !== 'running') s.startWorkout();
+      });
+      trySetHandler('pause', () => {
+        const s = useAppStore.getState();
+        if (s.runState === 'running') s.pauseWorkout();
+      });
+      trySetHandler('nexttrack', () => {
+        const s = useAppStore.getState();
+        if (s.rideMode === 'freeride') {
+          s.adjustFreeRideWatts(5);
+        } else {
+          s.skipStep();
+        }
+      });
+      trySetHandler('previoustrack', () => {
+        const s = useAppStore.getState();
+        if (s.rideMode === 'freeride') {
+          s.adjustFreeRideWatts(-5);
+        } else {
+          s.previousStep();
+        }
+      });
+    } else {
+      ms.playbackState = 'none';
+      trySetHandler('play', null);
+      trySetHandler('pause', null);
+      trySetHandler('nexttrack', null);
+      trySetHandler('previoustrack', null);
+    }
+  }, [screen, runState, rideMode, activeWorkoutName]);
 
   // Global keyboard shortcut M to mute/unmute (works across Menu, Library, Settings & Ride)
   useEffect(() => {
@@ -233,7 +351,7 @@ export function SynthwaveAudioBridge() {
     return () => window.clearInterval(timer);
   }, [screen, runState, audioEnabled, musicFollowMode, musicTestZone]);
 
-  // 5-second interval anticipation riser + snare build synced to countdown flash
+  // 5-second interval anticipation riser + standalone 3-2-1 countdown beeps
   useEffect(() => {
     if (musicTestZone !== null) return;
     const evalResult = evaluateIntervalAnticipation({
@@ -245,15 +363,47 @@ export function SynthwaveAudioBridge() {
     });
     anticipationWasActiveRef.current = evalResult.active;
     musicEngine.setIntervalAnticipation(evalResult.active, countdownSec ?? 0);
-  }, [runState, rideMode, countdownSec, nextStepPowerLow, musicTestZone]);
 
-  // Downbeat impact hit when a workout interval steps UP right after the 5-second countdown
+    // Lightweight 3-2-1 beeps play when enabled and not globally muted
+    if (
+      !audioMuted &&
+      intervalBeepsEnabled &&
+      screen === 'ride' &&
+      runState === 'running' &&
+      rideMode === 'workout' &&
+      countdownSec !== null &&
+      countdownSec >= 1 &&
+      countdownSec <= 3
+    ) {
+      if (lastBeepCountdownRef.current !== countdownSec) {
+        lastBeepCountdownRef.current = countdownSec;
+        playIntervalCountdownBeep(false);
+      }
+    } else if (countdownSec === null || countdownSec > 3) {
+      lastBeepCountdownRef.current = null;
+    }
+  }, [
+    runState,
+    rideMode,
+    countdownSec,
+    nextStepPowerLow,
+    musicTestZone,
+    intervalBeepsEnabled,
+    audioMuted,
+    screen,
+  ]);
+
+  // Downbeat impact hit + standalone "GO" tone when a workout interval transitions
   useEffect(() => {
     if (intervalPulseCount === lastPulseRef.current) return;
     lastPulseRef.current = intervalPulseCount;
     if (screen !== 'ride' || runState !== 'running' || musicTestZone !== null) return;
 
     const s = useAppStore.getState();
+    if (!s.audioMuted && s.intervalBeepsEnabled && s.rideMode === 'workout' && s.elapsedSec > 1) {
+      playIntervalCountdownBeep(true);
+    }
+
     const nextMusicZone = mapCogganToMusicZone(
       s.rideMode === 'freeride' ? s.freeRideZone : s.activeSnapshot?.zone.zone ?? 2
     );

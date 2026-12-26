@@ -8,7 +8,7 @@ interface HoloDataCardsProps {
   runtimeRef: React.MutableRefObject<WorldRuntimeState>;
 }
 
-type HoloMetricKind = 'cadence' | 'speed' | 'ftpPct' | 'target';
+type HoloMetricKind = 'cadence' | 'speed' | 'ftpPctOrHr' | 'target';
 
 interface SingleCardProps {
   position: [number, number, number];
@@ -19,6 +19,7 @@ interface SingleCardProps {
   borderHex: string;
   valueHex: string;
   useZoneColor?: boolean;
+  isTopRow?: boolean;
   phaseOffset: number;
   runtimeRef: React.MutableRefObject<WorldRuntimeState>;
 }
@@ -102,18 +103,61 @@ function drawHoloCardCanvas(
   ctx.shadowOffsetY = 0;
 }
 
-function formatMetricValue(rt: WorldRuntimeState, metric: HoloMetricKind): string {
+function resolveCardDisplay(
+  rt: WorldRuntimeState,
+  metric: HoloMetricKind,
+  baseLabel: string,
+  baseUnit: string,
+  baseBorder: string,
+  baseAccent: string,
+  useZoneColor: boolean
+): { label: string; unit: string; value: string; borderHex: string; accentHex: string } {
   switch (metric) {
     case 'cadence':
-      return String(Math.round(rt.liveCadence));
+      return {
+        label: baseLabel,
+        unit: baseUnit,
+        value: String(Math.round(rt.liveCadence)),
+        borderHex: useZoneColor ? rt.liveZoneHex : baseBorder,
+        accentHex: useZoneColor ? rt.liveZoneHex : baseAccent,
+      };
     case 'speed':
-      return rt.liveSpeedKmh.toFixed(1);
-    case 'ftpPct':
-      return `${Math.round(rt.liveFtpPct)}%`;
+      return {
+        label: baseLabel,
+        unit: baseUnit,
+        value: rt.liveSpeedKmh.toFixed(1),
+        borderHex: useZoneColor ? rt.liveZoneHex : baseBorder,
+        accentHex: useZoneColor ? rt.liveZoneHex : baseAccent,
+      };
+    case 'ftpPctOrHr':
+      if (rt.liveHrConnected) {
+        return {
+          label: 'HEART RATE',
+          unit: 'BPM',
+          value: rt.liveHeartRate > 0 ? String(Math.round(rt.liveHeartRate)) : '--',
+          borderHex: '#ff2a9d',
+          accentHex: '#ff85c8',
+        };
+      }
+      return {
+        label: '% FTP',
+        unit: 'EFFORT',
+        value: `${Math.round(rt.liveFtpPct)}%`,
+        borderHex: useZoneColor ? rt.liveZoneHex : baseBorder,
+        accentHex: useZoneColor ? rt.liveZoneHex : baseAccent,
+      };
     case 'target':
-      return String(Math.round(rt.liveTargetWatts));
+      return {
+        label: baseLabel,
+        unit: baseUnit,
+        value: String(Math.round(rt.liveTargetWatts)),
+        borderHex: useZoneColor ? rt.liveZoneHex : baseBorder,
+        accentHex: useZoneColor ? rt.liveZoneHex : baseAccent,
+      };
   }
 }
+
+const CARD_BASE_W = 1.42;
 
 function HoloCardPlane({
   position,
@@ -124,6 +168,7 @@ function HoloCardPlane({
   borderHex,
   valueHex,
   useZoneColor = false,
+  isTopRow = false,
   phaseOffset,
   runtimeRef,
 }: SingleCardProps) {
@@ -157,10 +202,44 @@ function HoloCardPlane({
       const t = state.clock.elapsedTime;
       const bankSin = Math.sin(rt.currentBankAngle);
       const deckLiftY = computeRoadBankLift(rt.currentBankAngle);
+
+      // Compute visible horizontal half-width at the card depth so narrow/portrait viewports
+      // bring cards inward and upward right beside the cyclist instead of clipping off the edges.
+      let posX = position[0];
+      let liftY = 0;
+      let scale = 1.0;
+      const cam = state.camera as THREE.PerspectiveCamera;
+      if (cam && typeof cam.fov === 'number' && typeof cam.aspect === 'number') {
+        const distToCard = Math.max(2.0, Math.abs(cam.position.z - position[2]));
+        const halfVisH = distToCard * Math.tan((cam.fov * Math.PI) / 360);
+        const halfVisW = halfVisH * cam.aspect;
+
+        const side = Math.sign(position[0]) || 1;
+        const baseAbsX = Math.abs(position[0]);
+        const edgeMargin = 0.14;
+        const innerCyclistClearance = 0.40;
+
+        if (halfVisW < 2.95) {
+          const narrowT = Math.max(0, Math.min(1, (2.95 - halfVisW) / 1.15));
+          const maxCardW = Math.max(0.54, halfVisW - innerCyclistClearance - edgeMargin);
+          scale = Math.max(0.45, Math.min(1.0, maxCardW / CARD_BASE_W));
+          const halfW = (CARD_BASE_W * scale) / 2;
+          const snugAbsX = innerCyclistClearance + halfW;
+          const maxSafeAbsX = Math.max(snugAbsX, halfVisW - halfW - edgeMargin);
+          // Blend smoothly inward right beside the cyclist as the viewport narrows
+          const targetAbsX = baseAbsX + (snugAbsX - baseAbsX) * narrowT;
+          posX = side * Math.min(targetAbsX, maxSafeAbsX);
+          // Bring both rows UP while keeping generous vertical separation
+          liftY = isTopRow ? narrowT * 0.56 : narrowT * 0.42;
+        }
+      }
+
       const bankLiftY =
-        deckLiftY + Math.max(0, position[0] * bankSin) + Math.abs(bankSin) * 0.22;
+        deckLiftY + Math.max(0, posX * bankSin) + Math.abs(bankSin) * 0.22;
+      meshRef.current.position.x = posX;
       meshRef.current.position.y =
-        position[1] + bankLiftY + Math.sin(t * 1.6 + phaseOffset) * 0.025;
+        position[1] + liftY + bankLiftY + Math.sin(t * 1.6 + phaseOffset) * 0.025;
+      meshRef.current.scale.set(scale, scale, 1);
       meshRef.current.rotation.y = rotationY + rt.leanAngle * 0.14;
     }
 
@@ -169,20 +248,18 @@ function HoloCardPlane({
     if (syncAccumRef.current < 0.25 || !ctx) return;
     syncAccumRef.current = 0;
 
-    const val = formatMetricValue(rt, metric);
-    const activeBorder = useZoneColor ? rt.liveZoneHex : borderHex;
-    const activeAccent = useZoneColor ? rt.liveZoneHex : valueHex;
-    const drawKey = `${val}|${activeBorder}`;
+    const disp = resolveCardDisplay(rt, metric, label, unit, borderHex, valueHex, useZoneColor);
+    const drawKey = `${disp.label}|${disp.unit}|${disp.value}|${disp.borderHex}`;
     if (drawKey !== lastDrawKeyRef.current) {
       lastDrawKeyRef.current = drawKey;
-      drawHoloCardCanvas(ctx, label, val, unit, activeBorder, activeAccent);
+      drawHoloCardCanvas(ctx, disp.label, disp.value, disp.unit, disp.borderHex, disp.accentHex);
       texture.needsUpdate = true;
     }
   });
 
   return (
     <mesh ref={meshRef} position={position} rotation={[0, rotationY, 0]} renderOrder={6}>
-      <planeGeometry args={[1.42, 0.71]} />
+      <planeGeometry args={[CARD_BASE_W, 0.71]} />
       <meshBasicMaterial
         map={texture}
         transparent
@@ -200,6 +277,8 @@ function HoloCardPlane({
  * High-contrast neon holographic data cards floating in 3D space flanking the cyclist.
  * Reads live telemetry directly from runtimeRef inside useFrame so the 3D scene never
  * re-renders on incoming BLE packets.
+ * Automatically swaps % FTP <-> HEART RATE when a heart rate monitor is connected,
+ * and brings cards inward/upward on narrow viewports so they stay right beside the cyclist.
  */
 export function HoloDataCards({ visible, runtimeRef }: HoloDataCardsProps) {
   if (!visible) return null;
@@ -214,6 +293,7 @@ export function HoloDataCards({ visible, runtimeRef }: HoloDataCardsProps) {
         metric="cadence"
         borderHex="#00f0ff"
         valueHex="#7cf8ff"
+        isTopRow
         phaseOffset={0}
         runtimeRef={runtimeRef}
       />
@@ -233,10 +313,11 @@ export function HoloDataCards({ visible, runtimeRef }: HoloDataCardsProps) {
         rotationY={-0.12}
         label="% FTP"
         unit="EFFORT"
-        metric="ftpPct"
+        metric="ftpPctOrHr"
         borderHex="#00f0ff"
         valueHex="#7cf8ff"
         useZoneColor
+        isTopRow
         phaseOffset={2.1}
         runtimeRef={runtimeRef}
       />

@@ -15,6 +15,8 @@ import { ParsedWorkout } from '../core/zwoParser';
 import {
   CompiledGpsRoute,
   sampleCompiledRouteCurvature,
+  sampleCompiledRouteElevation,
+  sampleCompiledRouteGrade,
 } from '../recording/gpsRoutes';
 import { SceneryDisplayId } from '../recording/types';
 import { CadenceMatcherState, createCadenceMatcherState } from './cadenceMatcher';
@@ -611,7 +613,12 @@ export function sampleRoadAtZ(
     target.slopeX = rawCurveDerivX(s) - baseDx * 0.55;
   }
 
-  if (freeRideTerrain) {
+  const gpsRoute = activeCurve?.gpsRoute ?? null;
+  if (gpsRoute && gpsRoute.hasElevation) {
+    const baseElev = sampleCompiledRouteElevation(gpsRoute, worldDistance);
+    target.y = sampleCompiledRouteElevation(gpsRoute, s) - baseElev;
+    target.slopeY = sampleCompiledRouteGrade(gpsRoute, s);
+  } else if (freeRideTerrain) {
     const baseElev = sampleFreeRideElevation(freeRideTerrain, worldDistance);
     target.y = sampleFreeRideElevation(freeRideTerrain, s) - baseElev;
     target.slopeY = sampleFreeRideGrade(freeRideTerrain, s);
@@ -715,6 +722,8 @@ export interface WorldRuntimeState {
   liveCadence: number;
   liveSpeedKmh: number;
   liveFtpPct: number;
+  liveHeartRate: number;
+  liveHrConnected: boolean;
   liveTargetWatts: number;
   liveTss: number;
   liveZoneHex: string;
@@ -776,6 +785,8 @@ export function createWorldRuntime(): WorldRuntimeState {
     liveCadence: 0,
     liveSpeedKmh: 0,
     liveFtpPct: 0,
+    liveHeartRate: 0,
+    liveHrConnected: false,
     liveTargetWatts: 170,
     liveTss: 0,
     liveZoneHex: '#00f0ff',
