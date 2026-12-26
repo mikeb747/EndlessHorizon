@@ -416,25 +416,21 @@ export function OverheadMonorail({
               <boxGeometry args={[1.38, 0.24, 6.3]} />
               <meshStandardMaterial color={beamColor} roughness={0.65} metalness={0.35} />
             </mesh>
-            {/* Glowing panoramic passenger windows (both sides) */}
+            {/* Glowing panoramic passenger windows flush along both sides (length along Z) */}
             <mesh position={[0.88, 0.16, 0]}>
-              <planeGeometry args={[5.9, 0.68]} />
-              <meshBasicMaterial
-                color={railNeonHex}
-                side={THREE.DoubleSide}
-                toneMapped={false}
-              />
+              <boxGeometry args={[0.05, 0.68, 5.9]} />
+              <meshBasicMaterial color={railNeonHex} toneMapped={false} />
             </mesh>
-            <mesh position={[-0.88, 0.16, 0]} rotation={[0, Math.PI, 0]}>
-              <planeGeometry args={[5.9, 0.68]} />
-              <meshBasicMaterial
-                color={railNeonHex}
-                side={THREE.DoubleSide}
-                toneMapped={false}
-              />
+            <mesh position={[-0.88, 0.16, 0]}>
+              <boxGeometry args={[0.05, 0.68, 5.9]} />
+              <meshBasicMaterial color={railNeonHex} toneMapped={false} />
             </mesh>
-            {/* Lower neon transit stripe */}
+            {/* Lower neon transit stripes along both sides */}
             <mesh position={[0.88, -0.45, 0]}>
+              <boxGeometry args={[0.05, 0.14, 6.45]} />
+              <meshBasicMaterial color={accentNeonHex} toneMapped={false} />
+            </mesh>
+            <mesh position={[-0.88, -0.45, 0]}>
               <boxGeometry args={[0.05, 0.14, 6.45]} />
               <meshBasicMaterial color={accentNeonHex} toneMapped={false} />
             </mesh>
@@ -516,12 +512,20 @@ export function OverheadMonorail({
                     metalness={0.55}
                   />
                 </mesh>
-                {/* Glowing passenger window band visible from the road below */}
+                {/* Glowing passenger window bands visible on both sides of the skybridge */}
                 <mesh position={[0, 0.16, 0.93]}>
                   <boxGeometry args={[6.1, 0.62, 0.06]} />
                   <meshBasicMaterial color={railNeonHex} toneMapped={false} />
                 </mesh>
+                <mesh position={[0, 0.16, -0.93]}>
+                  <boxGeometry args={[6.1, 0.62, 0.06]} />
+                  <meshBasicMaterial color={railNeonHex} toneMapped={false} />
+                </mesh>
                 <mesh position={[0, -0.45, 0.93]}>
+                  <boxGeometry args={[6.5, 0.14, 0.06]} />
+                  <meshBasicMaterial color={accentNeonHex} toneMapped={false} />
+                </mesh>
+                <mesh position={[0, -0.45, -0.93]}>
                   <boxGeometry args={[6.5, 0.14, 0.06]} />
                   <meshBasicMaterial color={accentNeonHex} toneMapped={false} />
                 </mesh>

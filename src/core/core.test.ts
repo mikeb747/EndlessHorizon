@@ -3135,7 +3135,7 @@ test('Neon Skyline uses 6-face cubemap, Neon Skyline & Morning City apply sparse
 });
 
 test('parseZwoWorkout parses the attached Test ZWO file (CRLF, empty metadata, optional UTF-8 BOM)', () => {
-  const diskPath = path.resolve(process.cwd(), 'public/assets/aistudio/Test_ZWO.zwo_ee05f46d.txt');
+  const diskPath = path.resolve(process.cwd(), 'src/core/fixtures/Test_ZWO.zwo.txt');
   assert.ok(fs.existsSync(diskPath), `Missing attached Test ZWO fixture: ${diskPath}`);
   const rawXml = fs.readFileSync(diskPath, 'utf8');
 

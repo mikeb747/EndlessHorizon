@@ -92,12 +92,12 @@ export const MORNING_CITY_SKYBOX_PATH =
 
 /** Six 1024x1024 OpenGL cubemap faces (+X, -X, +Y, -Y, +Z, -Z) for Neon Skyline. */
 export const NEON_NIGHT_CUBEMAP_FACES: readonly [string, string, string, string, string, string] = [
-  '/assets/aistudio/px_fd149186.png',
-  '/assets/aistudio/nx_a5f9f61a.png',
-  '/assets/aistudio/py_c5bc2247.png',
-  '/assets/aistudio/ny_4dff345b.png',
-  '/assets/aistudio/pz_5f9ba0c5.png',
-  '/assets/aistudio/nz_5a0a9f5a.png',
+  '/assets/aistudio/px_fd149186.webp',
+  '/assets/aistudio/nx_a5f9f61a.webp',
+  '/assets/aistudio/py_c5bc2247.webp',
+  '/assets/aistudio/ny_4dff345b.webp',
+  '/assets/aistudio/pz_5f9ba0c5.webp',
+  '/assets/aistudio/nz_5a0a9f5a.webp',
 ];
 
 export type NeonCityVariantId = 'classic' | 'night-skyline' | 'morning-city';
