@@ -149,6 +149,21 @@ const THEME_PALETTE: Record<
     rim: '#00f0ff',
     rimIntensity: 1.1,
   },
+  'branch-a-countryside': {
+    // Bright painted-valley daylight: warm sun key, cool sky fill, pale
+    // green-blue distance fog that blends into the backdrop hills.
+    bg: '#7ec8f2',
+    fog: '#b8dcc8',
+    fogNear: 55,
+    fogFar: 330,
+    key: '#fff1d6',
+    keyIntensity: 2.6,
+    fillSky: '#bfe3ff',
+    fillGround: '#5f9e46',
+    hemiIntensity: 1.9,
+    rim: '#ffe9b8',
+    rimIntensity: 0.7,
+  },
   'causeway-embankment': {
     bg: '#081326',
     fog: '#162744',
@@ -1244,7 +1259,7 @@ export function NeonWorldCanvas({ demoMode = false }: NeonWorldCanvasProps) {
               chromaticAberration={renderConfig.chromaticAberration}
               quality={quality}
               intensityNorm={Math.min(1, Math.max(0, (zoneNumber - 1) / 5.5))}
-              bloomFactor={bloomFactor}
+              bloomFactor={renderedTheme === 'branch-a-countryside' ? bloomFactor * 0.22 : bloomFactor}
             />
           )}
         </Canvas>

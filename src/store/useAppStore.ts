@@ -100,7 +100,8 @@ export type SceneryTheme =
   | 'neon-city-morning'
   | 'palm-grove'
   | 'cloud-horizon'
-  | 'causeway-embankment';
+  | 'causeway-embankment'
+  | 'branch-a-countryside';
 export type SceneryCycleMinutes = 0 | 5 | 10 | 15;
 export type QualityLevel = 'low' | 'medium' | 'high';
 export type FrameRateCap = 0 | 30 | 60 | 144;
@@ -116,6 +117,7 @@ export const SCENERY_CYCLE_ORDER: readonly SceneryTheme[] = [
   'palm-grove',
   'cloud-horizon',
   'causeway-embankment',
+  'branch-a-countryside',
 ];
 
 export interface RideHistorySample {
@@ -256,7 +258,8 @@ function loadPersistedSettings(): PersistedSettings {
         parsed.sceneryTheme === 'neon-city-morning' ||
         parsed.sceneryTheme === 'palm-grove' ||
         parsed.sceneryTheme === 'cloud-horizon' ||
-        parsed.sceneryTheme === 'causeway-embankment'
+        parsed.sceneryTheme === 'causeway-embankment' ||
+        parsed.sceneryTheme === 'branch-a-countryside'
           ? parsed.sceneryTheme
           : defaults.sceneryTheme,
       sceneryCycleMinutes:

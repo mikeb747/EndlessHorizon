@@ -228,6 +228,17 @@ export function getUnifiedSkyThemeParams(theme: SceneryTheme): UnifiedSkyThemePa
         skyboxYawOffset: 0,
         skyboxGain: 1.28,
       };
+    case 'branch-a-countryside':
+      return {
+        shaderIndex: 6,
+        sunBaseElev: 0.16,
+        sunAngularRadius: 0.18,
+        haloColorHex: '#fff3c4',
+        skyboxAssetPath: null,
+        skyboxCubeFaces: null,
+        skyboxYawOffset: 0,
+        skyboxGain: 1.0,
+      };
     case 'causeway-embankment':
       return {
         shaderIndex: 3,

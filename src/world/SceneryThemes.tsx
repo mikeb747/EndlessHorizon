@@ -45,6 +45,7 @@ import {
   resolveBuildingArchitecture,
 } from './cityArchitecture';
 import { OverheadMonorail } from './OverheadMonorail';
+import { BranchACountrysideScenery } from './BranchACountryside';
 
 interface SceneryThemesProps {
   runtimeRef: React.MutableRefObject<WorldRuntimeState>;
@@ -4303,7 +4304,13 @@ export function SceneryThemes({
 }: SceneryThemesProps) {
   return (
     <group>
-      <UnifiedSynthwaveSky theme={sceneryTheme} runtimeRef={runtimeRef} />
+      {/* Branch A Countryside paints its own locked backdrop; no synthwave sky */}
+      {sceneryTheme !== 'branch-a-countryside' && (
+        <UnifiedSynthwaveSky theme={sceneryTheme} runtimeRef={runtimeRef} />
+      )}
+      {sceneryTheme === 'branch-a-countryside' && (
+        <BranchACountrysideScenery runtimeRef={runtimeRef} quality={quality} />
+      )}
       {sceneryTheme === 'neon-city' && (
         <NeonCityScenery
           runtimeRef={runtimeRef}

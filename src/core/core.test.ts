@@ -1241,8 +1241,9 @@ test('synthwave audio volume clamping, gain routing, pause ducking, and zone-ada
     getThemeRootOffset('palm-grove'),
     getThemeRootOffset('cloud-horizon'),
     getThemeRootOffset('causeway-embankment'),
+    getThemeRootOffset('branch-a-countryside'),
   ]);
-  assert.equal(offsets.size, 4);
+  assert.equal(offsets.size, 5);
 });
 
 test('FIT Activity Name formats Free Ride and Workout with scenery and encodes into binary FIT sport & workout messages', () => {
@@ -1272,6 +1273,7 @@ test('FIT Activity Name formats Free Ride and Workout with scenery and encodes i
     'Free Ride - Neon City + 2 Worlds'
   );
   assert.equal(getSceneryDisplayName('causeway-embankment'), 'Island Causeway');
+  assert.equal(getSceneryDisplayName('branch-a-countryside'), 'Branch A Countryside');
 
   // Verify binary FIT embeds Activity Name cleanly into both sport (global 12) and workout (global 26)
   const recorder = new RideRecorder();

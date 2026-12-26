@@ -74,6 +74,11 @@ const SCENERY_OPTIONS: Array<{ id: SceneryTheme; title: string; subtitle: string
     subtitle: 'White-cyan sun orb, digital rain streaks, 2D sunset cloud sprites, blue horizon grid',
   },
   {
+    id: 'branch-a-countryside',
+    title: 'Branch A Countryside',
+    subtitle: 'Painted green valley backdrop, dry-stone walls, field gates, rounded trees & sheep',
+  },
+  {
     id: 'causeway-embankment',
     title: 'Island Causeway',
     subtitle: 'Raised stone sea embankment inspired by Lüttmoorsiel–Nordstrandischmoor, tidal water & timber groynes',

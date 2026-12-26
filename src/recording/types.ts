@@ -64,7 +64,8 @@ export type SceneryDisplayId =
   | 'neon-city-morning'
   | 'palm-grove'
   | 'cloud-horizon'
-  | 'causeway-embankment';
+  | 'causeway-embankment'
+  | 'branch-a-countryside';
 
 export function getSceneryDisplayName(theme: SceneryDisplayId): string {
   switch (theme) {
@@ -80,6 +81,8 @@ export function getSceneryDisplayName(theme: SceneryDisplayId): string {
       return 'Cloud Horizon';
     case 'causeway-embankment':
       return 'Island Causeway';
+    case 'branch-a-countryside':
+      return 'Branch A Countryside';
   }
 }
 

@@ -212,6 +212,7 @@ const DECK_FRAGMENT_SHADER = `
   uniform float uRepeatY;
   uniform float uWetness;
   uniform float uPalmSunsetMode;
+  uniform float uCountrysideMode;
   uniform vec3 uZoneColor;
   uniform float uStepGateZ[${MAX_VISIBLE_STEP_GATES}];
   uniform float uStepGateStrength[${MAX_VISIBLE_STEP_GATES}];
@@ -274,6 +275,23 @@ const DECK_FRAGMENT_SHADER = `
       vec3 neonLines = vec3(1.0, 0.14, 0.72) * (stripeHalo * 0.58) + vec3(1.0, 0.62, 0.92) * (stripeCore * 0.88);
 
       col = wetBase + goldReflect + pinkReflect + cyanOuterSheen + neonLines + edgeBounce * 0.55;
+    }
+
+    if (uCountrysideMode > 0.5) {
+      // Branch A country lane: matte grey tarmac, soft white edge lines,
+      // dashed white centre line. No neon grid, no glossy sheen.
+      float dx = abs(vUv.x - 0.5);
+      float yCoord = vUv.y * uRepeatY + uScrollOffset;
+      float speckle = fract(sin(dot(floor(vec2(vUv.x * 90.0, yCoord * 90.0)), vec2(12.9898, 78.233))) * 43758.5453);
+      vec3 tarmac = vec3(0.36, 0.37, 0.38) + (speckle - 0.5) * 0.055;
+      tarmac *= 0.92 + 0.08 * smoothstep(0.5, 0.0, dx);
+      float edgeLine = smoothstep(0.012, 0.004, abs(dx - 0.455));
+      float dash = step(0.45, fract(yCoord * 0.55));
+      float centreLine = smoothstep(0.014, 0.005, dx) * dash;
+      vec3 lane = mix(tarmac, vec3(0.93, 0.94, 0.92), clamp(edgeLine + centreLine, 0.0, 1.0) * 0.9);
+      // Gentle damp darkening when the weather turns wet
+      lane *= 1.0 - clamp(uWetness - 0.75, 0.0, 0.7) * 0.35;
+      col = lane;
     }
 
     // Stretched glossy road-surface reflections emitted by Workout Step Gates (outer purple + inner cyan-blue)
@@ -467,6 +485,7 @@ export function NeonRoad({ runtimeRef, zoneHex, sceneryTheme, quality }: NeonRoa
           uRepeatY: { value: ROAD_REPEAT_Y },
           uWetness: { value: 0.75 },
           uPalmSunsetMode: { value: 0 },
+          uCountrysideMode: { value: 0 },
           uZoneColor: { value: new THREE.Color('#00e5ff') },
           uStepGateZ: { value: stepGateZUniform },
           uStepGateStrength: { value: stepGateStrengthUniform },
@@ -595,6 +614,8 @@ export function NeonRoad({ runtimeRef, zoneHex, sceneryTheme, quality }: NeonRoa
     materials.deck.uniforms.uWetness.value =
       baseWetness + rt.weather.current.wetnessBoost + rt.weather.current.lightningFlash * 0.45;
     materials.deck.uniforms.uPalmSunsetMode.value = sceneryTheme === 'palm-grove' ? 1.0 : 0.0;
+    const isCountryside = sceneryTheme === 'branch-a-countryside';
+    materials.deck.uniforms.uCountrysideMode.value = isCountryside ? 1.0 : 0.0;
     materials.deck.uniforms.uScrollOffset.value = scrollOffset;
     (materials.deck.uniforms.uZoneColor.value as THREE.Color).copy(_currentColor);
     for (let i = 0; i < MAX_VISIBLE_STEP_GATES; i++) {
@@ -604,15 +625,17 @@ export function NeonRoad({ runtimeRef, zoneHex, sceneryTheme, quality }: NeonRoa
 
     const emScale = rt.neonEmissionScale;
     (materials.edgeCore.uniforms.uZoneColor.value as THREE.Color).copy(_currentColor);
-    materials.edgeCore.uniforms.uGlowMult.value = 2.1 * emScale;
+    materials.edgeCore.uniforms.uGlowMult.value = (isCountryside ? 0.22 : 2.1) * emScale;
     materials.edgeCore.uniforms.uFlash.value = rt.edgeFlash * emScale;
 
     (materials.edgeHalo.uniforms.uZoneColor.value as THREE.Color).copy(_currentColor);
     materials.edgeHalo.uniforms.uFlash.value = rt.edgeFlash;
-    materials.edgeHalo.uniforms.uEmissionScale.value = emScale;
+    materials.edgeHalo.uniforms.uEmissionScale.value = (isCountryside ? 0.12 : 1.0) * emScale;
 
     _centerColor.set(
-      sceneryTheme === 'neon-city-morning'
+      isCountryside
+        ? '#f2f4ee'
+        : sceneryTheme === 'neon-city-morning'
         ? '#ffd978'
         : sceneryTheme === 'neon-city-night'
           ? '#36e4ff'
@@ -624,7 +647,7 @@ export function NeonRoad({ runtimeRef, zoneHex, sceneryTheme, quality }: NeonRoa
     );
     (materials.centerGlow.uniforms.uCenterColor.value as THREE.Color).copy(_centerColor);
     materials.centerGlow.uniforms.uOpacity.value =
-      ((sceneryTheme === 'palm-grove' ? 0.34 : 0.26) + rt.pedalPulse * 0.16) * emScale;
+      ((isCountryside ? 0.05 : sceneryTheme === 'palm-grove' ? 0.34 : 0.26) + rt.pedalPulse * (isCountryside ? 0.02 : 0.16)) * emScale;
     materials.centerGlow.uniforms.uScrollOffset.value = scrollOffset;
   });
 

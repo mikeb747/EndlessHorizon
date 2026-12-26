@@ -65,6 +65,14 @@ function getTowerThemeColors(theme: SceneryTheme): TowerThemeColors {
         secondaryNeonHex: '#e26eff',
         beaconHex: '#ff4ab8',
       };
+    case 'branch-a-countryside':
+      return {
+        bodyHex: '#8b867e',
+        trimHex: '#a8a29a',
+        primaryNeonHex: '#ffd670',
+        secondaryNeonHex: '#7cc24a',
+        beaconHex: '#ff8a5c',
+      };
     case 'causeway-embankment':
       return {
         bodyHex: '#1b263d',

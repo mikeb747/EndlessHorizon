@@ -23,8 +23,11 @@ controls your smart trainer and records the ride.
   files (with virtual GPS routes), and can be uploaded to Strava through
   the bundled Express server, which keeps all Strava credentials
   server-side.
-- **Procedural 3D world** (three.js via react-three-fiber): neon scenery
-  themes, a code-built cyclist with cadence-matched pedalling, weather
+- **Procedural 3D world** (three.js via react-three-fiber): scenery themes
+  (Neon City, Neon Skyline, Morning City, Palm Grove, Cloud Horizon, Island
+  Causeway and Branch A Countryside — a painted green-valley backdrop with
+  dry-stone walls, field gates, rounded trees and sheep), a code-built
+  cyclist with cadence-matched pedalling, weather
   (clear, fog, rain, storm), workout step gates and speed effects. An
   adaptive graphics governor scales resolution and post-processing to
   hold frame rate on modest hardware.

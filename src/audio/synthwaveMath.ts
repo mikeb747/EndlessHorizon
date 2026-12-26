@@ -123,6 +123,8 @@ export function getThemeRootOffset(theme: SceneryTheme): number {
       return 5; // D minor (expansive bright)
     case 'causeway-embankment':
       return -9; // C minor (deep maritime twilight)
+    case 'branch-a-countryside':
+      return 7; // E minor (bright open countryside daylight)
   }
 }
 
